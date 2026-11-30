@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "학급출첵 - 나이스(NEIS) 출결 자동입력 확장프로그램",
-  "version": "3.6.1",
+  "version": "3.6.2",
   "description": "학급출첵 웹앱의 한 달 치 출결 기록을 나이스(NEIS) 4세대 일일출결 화면으로 날짜별 자동 이동하며 일괄 입력하는 확장프로그램입니다.",
   "permissions": [
     "storage",

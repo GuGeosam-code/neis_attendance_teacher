@@ -12,7 +12,7 @@ export interface ExtensionFile {
 export const EXTENSION_MANIFEST_JSON = `{
   "manifest_version": 3,
   "name": "학급출첵 - 나이스(NEIS) 출결 자동입력 확장프로그램",
-  "version": "3.6.1",
+  "version": "3.6.2",
   "description": "학급출첵 웹앱의 한 달 치 출결 기록을 나이스(NEIS) 4세대 일일출결 화면으로 날짜별 자동 이동하며 일괄 입력하는 확장프로그램입니다.",
   "permissions": [
     "storage",
@@ -81,12 +81,12 @@ export const EXTENSION_MANIFEST_JSON = `{
 
 export const EXTENSION_CONTENT_CUSTOM_APP_JS = `// ==============================================================
 // [NEIS AutoSync Extension] 사용자 출결 웹앱 연동 브릿지
-// 파일명: content_custom_app.js (버전: 3.6.1 - 조회 지각 및 사유란 기재 완벽 지원)
+// 파일명: content_custom_app.js (버전: 3.6.2 - 유형 변경 자동 덮어쓰기, 조회 지각, 사유란 기재 지원)
 // ==============================================================
 
 if (!window.__neisCustomAppBridgeLoaded) {
   window.__neisCustomAppBridgeLoaded = true;
-  console.log('%c[NEIS AutoSync Extension] ✅ 학급출첵 웹앱 연동 브릿지 가동 (v3.6.1)', 'color:#10b981;font-weight:bold;');
+  console.log('%c[NEIS AutoSync Extension] ✅ 학급출첵 웹앱 연동 브릿지 가동 (v3.6.2)', 'color:#10b981;font-weight:bold;');
 
   try {
     chrome.storage.local.set({ lastWebAppUrl: window.location.href });
@@ -166,7 +166,7 @@ if (!window.__neisCustomAppBridgeLoaded) {
 
 export const EXTENSION_CONTENT_NEIS_JS = `// ==============================================================
 // [NEIS AutoSync Extension] 나이스 4세대 일일출결 자동입력 스크립트
-// 파일명: content_neis.js (버전: 3.6.1 - 조회 지각 단독 처리 및 사유란(체험학습 등) 자동 기재 지원)
+// 파일명: content_neis.js (버전: 3.6.2 - 기존 출결 유형 변경 시 자동 초기화 후 재입력 지원)
 // ==============================================================
 
 if (typeof window.__neisAttendanceInitialized === 'undefined') {
@@ -1342,6 +1342,54 @@ if (typeof window.__neisAttendanceInitialized === 'undefined') {
     }
   }
 
+  // 출결구분 문자열 정규화 (공백 제거, '출석인정' -> '인정' 통일)
+  function normalizeClosingStatus(s) {
+    return String(s || '')
+      .replace(/[\\s\\u00A0]+/g, '')
+      .replace(/출석인정/g, '인정')
+      .trim();
+  }
+
+  // 나이스 드롭다운에서 초기화(출석/취소/삭제) 옵션 선택
+  async function selectClearType() {
+    const candidates = ['출석', '출결취소', '출결삭제', '미마감', '정상출석'];
+    for (const label of candidates) {
+      try {
+        await selectType(label);
+        console.log('   🧹 [초기화 유형 선택] "' + label + '"');
+        return true;
+      } catch (_) {}
+    }
+    return false;
+  }
+
+  // 기존에 다른 유형으로 입력된 학생의 마감/빗금을 초기화
+  async function clearStudentAttendance(row, who) {
+    console.log('   🧹 [' + who + '] 기존 출결 초기화 중...');
+    // 1. 종례/마감 클릭으로 전교시 빗금 및 마감 일괄 해제 시도
+    const closingCell = getCell(row, '마감');
+    if (closingCell) {
+      await clickCell(closingCell, 220);
+    }
+    const endCell = getCell(row, '종례');
+    if (endCell && (hasSlashMark(endCell) || getClosingStatus(row))) {
+      await clickCell(endCell, 220);
+    }
+    // 2. 남아있는 빗금 교시가 있으면 개별 클릭하여 제거
+    const allPeriods = ['조회', '1교시', '2교시', '3교시', '4교시', '5교시', '6교시', '7교시', '종례'];
+    for (const pName of allPeriods) {
+      const c = getCell(row, pName);
+      if (c && hasSlashMark(c)) {
+        await clickCell(c, 120);
+      }
+    }
+    // 3. 마감 칸이 아직 남아있으면 1회 추가 클릭
+    if (getClosingStatus(row) && closingCell) {
+      await clickCell(closingCell, 200);
+    }
+    await sleep(150);
+  }
+
   // 🚀 통합 실행 메인 함수 (하루 치 & 한 달 치 일괄 입력 모두 지원)
   async function executeNeisAttendanceSync(payload) {
     // 중복 실행 방지 (화면 이동 단계부터 보호)
@@ -1463,16 +1511,54 @@ if (typeof window.__neisAttendanceInitialized === 'undefined') {
 
           let doneInDay = 0;
           const studentIssues = []; // 학생 단위 입력 실패/미반영 목록
+
+          // 1단계: 기존 나이스 마감 기록이 웹앱의 새 유형과 '다른' 학생들을 먼저 탐지하여 일괄 초기화
+          const toReset = [];
           for (const [typeKey, students] of groups) {
-            // 이 유형의 학생들 중 이미 '마감' 칸에 기록이 있는 학생은 사전 필터링(스킵)
+            const targetNorm = normalizeClosingStatus(typeKey);
+            for (const st of students) {
+              try {
+                const r = await findRow(st.name, st.number);
+                const cl = getClosingStatus(r);
+                if (cl && normalizeClosingStatus(cl) !== targetNorm) {
+                  console.log('   🔄 [' + st.number + '번 ' + st.name + '] 유형 변경 감지: 나이스("' + cl + '") → 웹앱("' + typeKey + '")');
+                  toReset.push({ st, row: r, oldStatus: cl, newStatus: typeKey });
+                }
+              } catch (_) {}
+            }
+          }
+
+          if (toReset.length > 0) {
+            showNeisToast('🧹 ' + dayProgressPrefix + '유형 변경 학생 ' + toReset.length + '명 기존 기록 초기화 중...', '#d97706');
+            const clearSelected = await selectClearType();
+            if (clearSelected) {
+              for (const item of toReset) {
+                const who = item.st.number + '번 ' + item.st.name;
+                try {
+                  const row = await findRow(item.st.name, item.st.number).catch(() => item.row);
+                  if (row) {
+                    await clearStudentAttendance(row, who);
+                  }
+                } catch (err) {
+                  console.warn('   ⚠️ [' + who + '] 초기화 중 오류: ' + err.message);
+                }
+              }
+            } else {
+              console.warn('   ⚠️ 나이스 드롭다운에서 초기화(출석) 옵션을 찾지 못해 직접 덮어쓰기를 시도합니다.');
+            }
+          }
+
+          // 2단계: 출결유형별로 그룹 순회하며 입력
+          for (const [typeKey, students] of groups) {
+            const targetNorm = normalizeClosingStatus(typeKey);
+            // 이미 '같은 유형'으로 마감 완료된 학생만 스킵 (다른 유형이었던 학생은 위에서 초기화됨)
             const pendingStudents = [];
             for (const st of students) {
               try {
                 const r = await findRow(st.name, st.number);
                 const cl = getClosingStatus(r);
-                if (cl) {
-                  console.log('   ⏭️ [' + st.number + '번 ' + st.name + '] 이미 마감 칸에 "' + cl + '" 기록되어 있어 출결 입력은 스킵합니다.');
-                  // 만약 사유가 있고 사유 칸이 비어있다면 사유만 보완 기재 시도
+                if (cl && normalizeClosingStatus(cl) === targetNorm) {
+                  console.log('   ⏭️ [' + st.number + '번 ' + st.name + '] 이미 동일한 유형("' + cl + '")으로 마감되어 있어 스킵합니다.');
                   if (st.note) {
                     fillStudentNote(r, st.note, st.number + '번 ' + st.name).catch(() => {});
                   }
@@ -1485,11 +1571,11 @@ if (typeof window.__neisAttendanceInitialized === 'undefined') {
             }
 
             if (pendingStudents.length === 0) {
-              console.log('   ℹ️ "' + typeKey + '" 대상 학생 전원이 이미 마감 완료되어 입력을 건너뜁니다.');
+              console.log('   ℹ️ "' + typeKey + '" 대상 학생 전원이 이미 동일 유형으로 마감 완료되어 건너뜁니다.');
               continue;
             }
 
-            console.log('📌 [유형 선택] "' + typeKey + '" (미마감 ' + pendingStudents.length + '명)');
+            console.log('📌 [유형 선택] "' + typeKey + '" (대상 ' + pendingStudents.length + '명)');
             await selectType(typeKey);
 
             for (const { st, row: preRow } of pendingStudents) {
@@ -1499,10 +1585,10 @@ if (typeof window.__neisAttendanceInitialized === 'undefined') {
               try {
                 const row = preRow || await findRow(st.name, st.number);
 
-                // 안전 2차 검증: 마감 칸에 글자가 있으면 재입력하지 않고 즉시 스킵
+                // 안전 2차 검증: 이미 '같은 유형'으로 마감되어 있으면 스킵
                 const finalClosingCheck = getClosingStatus(row);
-                if (finalClosingCheck) {
-                  console.log('   ⏭️ [' + who + '] 이미 마감("' + finalClosingCheck + '") 기록되어 있어 스킵합니다.');
+                if (finalClosingCheck && normalizeClosingStatus(finalClosingCheck) === targetNorm) {
+                  console.log('   ⏭️ [' + who + '] 이미 동일 유형("' + finalClosingCheck + '")으로 마감되어 있어 스킵합니다.');
                   if (st.note) {
                     await fillStudentNote(row, st.note, who);
                   }
@@ -1516,14 +1602,18 @@ if (typeof window.__neisAttendanceInitialized === 'undefined') {
                   await fillStudentNote(row, st.note, who);
                 }
 
-                // 입력 검증: 마감 칸에 기록이 실제로 반영되었는지 확인
+                // 입력 검증: 마감 칸에 새 유형이 실제로 반영되었는지 확인
                 const fresh = await findRow(st.name, st.number).catch(() => null);
-                const applied = fresh ? await waitFor(() => getClosingStatus(fresh), 1500) : null;
+                const applied = fresh ? await waitFor(() => {
+                  const cur = getClosingStatus(fresh);
+                  return cur && normalizeClosingStatus(cur) === targetNorm ? cur : null;
+                }, 1500) : null;
                 if (applied) {
                   console.log('   ✅ [' + who + '] ' + typeKey + ' 완료 (마감: ' + applied + ')');
                 } else {
-                  console.warn('   ⚠️ [' + who + '] ' + typeKey + ' 클릭은 했으나 마감 칸에 반영되지 않음');
-                  studentIssues.push(who + ' (' + typeKey + '): 마감 미반영');
+                  const actual = fresh ? getClosingStatus(fresh) : '';
+                  console.warn('   ⚠️ [' + who + '] ' + typeKey + ' 반영 확인 필요 (현재 마감: ' + (actual || '없음') + ')');
+                  studentIssues.push(who + ' (' + typeKey + '): ' + (actual ? '기존 ' + actual + ' 유지됨' : '마감 미반영'));
                 }
               } catch (err) {
                 console.error('   ❌ [' + who + '] 실패: ' + err.message);
