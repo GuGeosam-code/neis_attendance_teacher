@@ -1,0 +1,69 @@
+{
+  "manifest_version": 3,
+  "name": "학급출첵 - 나이스(NEIS) 출결 자동입력 확장프로그램",
+  "version": "3.6.1",
+  "description": "학급출첵 웹앱의 한 달 치 출결 기록을 나이스(NEIS) 4세대 일일출결 화면으로 날짜별 자동 이동하며 일괄 입력하는 확장프로그램입니다.",
+  "permissions": [
+    "storage",
+    "tabs",
+    "activeTab",
+    "scripting"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.run.app/*",
+        "*://aistudio.google.com/*",
+        "*://*.usercontent.goog/*",
+        "*://*.googleusercontent.com/*",
+        "*://*.web.app/*",
+        "*://*.firebaseapp.com/*",
+        "*://*.vercel.app/*",
+        "*://*.netlify.app/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": ["content_custom_app.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "*://*.eduptl.kr/*",
+        "*://*.neis.go.kr/*",
+        "*://*.eduro.go.kr/*",
+        "*://*.neisplus.kr/*",
+        "*://*.sen.go.kr/*",
+        "*://*.pen.go.kr/*",
+        "*://*.ice.go.kr/*",
+        "*://*.dge.go.kr/*",
+        "*://*.gen.go.kr/*",
+        "*://*.dje.go.kr/*",
+        "*://*.use.go.kr/*",
+        "*://*.sje.go.kr/*",
+        "*://*.cbe.go.kr/*",
+        "*://*.cne.go.kr/*",
+        "*://*.jbe.go.kr/*",
+        "*://*.jne.go.kr/*",
+        "*://*.gbe.go.kr/*",
+        "*://*.gne.go.kr/*",
+        "*://*.jje.go.kr/*",
+        "*://*.kwe.go.kr/*",
+        "*://*.goe.go.kr/*"
+      ],
+      "js": ["content_neis.js"],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "학급출첵 - 나이스 연동 도우미 (v3.5.0)"
+  }
+}

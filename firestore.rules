@@ -1,0 +1,38 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() { return request.auth != null; }
+    function isOwner(userId) { return isSignedIn() && request.auth.uid == userId; }
+    function isValidId(id) { return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+
+    function isValidAttendanceRecord(data) {
+      return data.keys().hasAll(['status', 'userId', 'updatedAt']) &&
+             data.status is string && data.status.size() <= 50 &&
+             data.userId == request.auth.uid &&
+             (!data.keys().hasAny(['period']) || data.period == null || data.period is string || data.period is int || data.period is float) &&
+             (!data.keys().hasAny(['note']) || data.note == null || (data.note is string && data.note.size() <= 1000));
+    }
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId);
+      
+      match /records/{recordId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(recordId) && isValidAttendanceRecord(incoming());
+        allow update: if isOwner(userId) && isValidAttendanceRecord(incoming());
+        allow delete: if isOwner(userId);
+      }
+
+      match /settings/{settingId} {
+        allow read, write: if isOwner(userId);
+      }
+    }
+  }
+}

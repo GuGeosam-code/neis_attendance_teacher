@@ -1,0 +1,8 @@
+{
+  "name": "Remix 학급출첵",
+  "description": "2026년 달력 기반 학급 출결 관리 앱 학급출첵. 나이스(NEIS) 기준 출결 항목 지원.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

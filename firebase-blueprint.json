@@ -1,0 +1,66 @@
+{
+  "entities": {
+    "AttendanceRecord": {
+      "title": "Attendance Record",
+      "description": "A single attendance record for a student on a specific date.",
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "description": "The attendance status (e.g., attendance, disease_absence, unexcused_tardy, etc.)"
+        },
+        "period": {
+          "type": "string",
+          "description": "The period or periods associated with the status (e.g., '1', '2,3', '조회')"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "The timestamp when the record was last updated."
+        },
+        "userId": {
+          "type": "string",
+          "description": "The ID of the user who owns this record."
+        }
+      },
+      "required": ["status", "userId", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "The profile of the user managing the attendance.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string" },
+        "name": { "type": "string" },
+        "photoURL": { "type": "string" },
+        "lastLogin": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email"]
+    },
+    "UserSettings": {
+      "title": "User Settings",
+      "description": "Settings such as student roster and class information.",
+      "type": "object",
+      "properties": {
+        "list": { "type": "array", "description": "Student roster" },
+        "grade": { "type": "number", "description": "Grade number" },
+        "classNumber": { "type": "number", "description": "Class number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    }
+  },
+  "firestore": {
+    "/users/{userId}/records/{recordId}": {
+      "schema": "AttendanceRecord",
+      "description": "Attendance records for a specific user. recordId is studentId-yyyy-MM-dd."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": "UserSettings",
+      "description": "User specific settings such as students and classInfo."
+    },
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "User profile information."
+    }
+  }
+}
