@@ -12,7 +12,7 @@ export interface ExtensionFile {
 export const EXTENSION_MANIFEST_JSON = `{
   "manifest_version": 3,
   "name": "학급출첵 - 나이스(NEIS) 출결 자동입력 확장프로그램",
-  "version": "3.6.2",
+  "version": "3.6.3",
   "description": "학급출첵 웹앱의 한 달 치 출결 기록을 나이스(NEIS) 4세대 일일출결 화면으로 날짜별 자동 이동하며 일괄 입력하는 확장프로그램입니다.",
   "permissions": [
     "storage",
@@ -81,12 +81,12 @@ export const EXTENSION_MANIFEST_JSON = `{
 
 export const EXTENSION_CONTENT_CUSTOM_APP_JS = `// ==============================================================
 // [NEIS AutoSync Extension] 사용자 출결 웹앱 연동 브릿지
-// 파일명: content_custom_app.js (버전: 3.6.2 - 유형 변경 자동 덮어쓰기, 조회 지각, 사유란 기재 지원)
+// 파일명: content_custom_app.js (버전: 3.6.3 - 상태 변경 시 '깨끗이' 체크→마감 클릭→해제 후 재입력)
 // ==============================================================
 
 if (!window.__neisCustomAppBridgeLoaded) {
   window.__neisCustomAppBridgeLoaded = true;
-  console.log('%c[NEIS AutoSync Extension] ✅ 학급출첵 웹앱 연동 브릿지 가동 (v3.6.2)', 'color:#10b981;font-weight:bold;');
+  console.log('%c[NEIS AutoSync Extension] ✅ 학급출첵 웹앱 연동 브릿지 가동 (v3.6.3)', 'color:#10b981;font-weight:bold;');
 
   try {
     chrome.storage.local.set({ lastWebAppUrl: window.location.href });
@@ -166,7 +166,7 @@ if (!window.__neisCustomAppBridgeLoaded) {
 
 export const EXTENSION_CONTENT_NEIS_JS = `// ==============================================================
 // [NEIS AutoSync Extension] 나이스 4세대 일일출결 자동입력 스크립트
-// 파일명: content_neis.js (버전: 3.6.2 - 기존 출결 유형 변경 시 자동 초기화 후 재입력 지원)
+// 파일명: content_neis.js (버전: 3.6.3 - 상태 변경 학생 '깨끗이' 체크 → 마감 클릭 → '깨끗이' 해제 후 재입력)
 // ==============================================================
 
 if (typeof window.__neisAttendanceInitialized === 'undefined') {
@@ -1350,42 +1350,79 @@ if (typeof window.__neisAttendanceInitialized === 'undefined') {
       .trim();
   }
 
-  // 나이스 드롭다운에서 초기화(출석/취소/삭제) 옵션 선택
-  async function selectClearType() {
-    const candidates = ['출석', '출결취소', '출결삭제', '미마감', '정상출석'];
-    for (const label of candidates) {
-      try {
-        await selectType(label);
-        console.log('   🧹 [초기화 유형 선택] "' + label + '"');
-        return true;
-      } catch (_) {}
+  // 나이스 상단 '깨끗이' 체크박스 찾기 (eXbuilder6 .cl-checkbox / input / label 대응)
+  function findCleanCheckbox() {
+    const isVis = el => el && el.offsetHeight > 0 && el.offsetWidth > 0;
+    const candidates = Array.from(document.querySelectorAll('.cl-checkbox, [role="checkbox"], label, .cl-control'))
+      .filter(el => {
+        if (!isVis(el) || el.closest('.cl-grid, .cl-dialog, .cl-calendar')) return false;
+        const txt = (el.textContent || '').replace(/\\s+/g, '').trim();
+        const aria = (el.getAttribute('aria-label') || el.getAttribute('title') || '').replace(/\\s+/g, '').trim();
+        return txt === '깨끗이' || aria === '깨끗이' || aria.includes('깨끗이');
+      });
+    // .cl-checkbox 최우선, 화면 상단 우선
+    candidates.sort((a, b) => {
+      const aScore = a.classList.contains('cl-checkbox') ? 0 : 1;
+      const bScore = b.classList.contains('cl-checkbox') ? 0 : 1;
+      if (aScore !== bScore) return aScore - bScore;
+      return a.getBoundingClientRect().top - b.getBoundingClientRect().top;
+    });
+    if (candidates.length > 0) return candidates[0];
+
+    // 텍스트 노드가 '깨끗이'인 요소에서 가장 가까운 체크박스 컨테이너 탐색
+    const textEl = Array.from(document.querySelectorAll('.cl-text, span, div'))
+      .find(el => isVis(el) && !el.closest('.cl-grid') && (el.textContent || '').replace(/\\s+/g, '') === '깨끗이');
+    if (textEl) {
+      return textEl.closest('.cl-checkbox, [role="checkbox"], label') || textEl;
     }
+    return null;
+  }
+
+  // '깨끗이' 체크박스의 현재 체크 여부 판별
+  function isCleanCheckboxChecked(cb) {
+    if (!cb) return false;
+    const inp = cb.tagName === 'INPUT' ? cb : cb.querySelector('input[type="checkbox"]');
+    if (inp) return !!inp.checked;
+    if (cb.getAttribute('aria-checked') === 'true') return true;
+    if (cb.classList.contains('cl-checked') || cb.classList.contains('cl-selected') || cb.classList.contains('checked')) return true;
+    if (cb.querySelector('.cl-checked, .cl-selected, [aria-checked="true"]')) return true;
     return false;
   }
 
-  // 기존에 다른 유형으로 입력된 학생의 마감/빗금을 초기화
+  // '깨끗이' 체크박스 ON(true) / OFF(false) 설정
+  async function setCleanCheckbox(wantChecked) {
+    const cb = findCleanCheckbox();
+    if (!cb) {
+      console.warn('   ⚠️ [깨끗이] 체크박스를 찾지 못했습니다.');
+      return false;
+    }
+    if (isCleanCheckboxChecked(cb) === wantChecked) {
+      return true;
+    }
+
+    const clickTarget = cb.querySelector('.cl-checkbox-icon, input[type="checkbox"]') || cb;
+    fireFullClick(clickTarget, false);
+    await sleep(200);
+
+    // 상태가 안 바뀌었으면 컨테이너 자체를 한 번 더 클릭
+    if (isCleanCheckboxChecked(cb) !== wantChecked) {
+      fireFullClick(cb, false);
+      await sleep(200);
+    }
+
+    const ok = isCleanCheckboxChecked(cb) === wantChecked;
+    console.log('   🧹 [깨끗이] 체크 ' + (wantChecked ? 'ON' : 'OFF') + (ok ? ' 완료' : ' (상태 확인 필요)'));
+    return ok;
+  }
+
+  // '깨끗이' 체크 상태에서 학생의 마감 칸을 1회 클릭하여 기존 출결 초기화
   async function clearStudentAttendance(row, who) {
-    console.log('   🧹 [' + who + '] 기존 출결 초기화 중...');
-    // 1. 종례/마감 클릭으로 전교시 빗금 및 마감 일괄 해제 시도
+    console.log('   🧹 [' + who + '] 깨끗이 모드로 마감 칸 클릭...');
     const closingCell = getCell(row, '마감');
     if (closingCell) {
-      await clickCell(closingCell, 220);
-    }
-    const endCell = getCell(row, '종례');
-    if (endCell && (hasSlashMark(endCell) || getClosingStatus(row))) {
-      await clickCell(endCell, 220);
-    }
-    // 2. 남아있는 빗금 교시가 있으면 개별 클릭하여 제거
-    const allPeriods = ['조회', '1교시', '2교시', '3교시', '4교시', '5교시', '6교시', '7교시', '종례'];
-    for (const pName of allPeriods) {
-      const c = getCell(row, pName);
-      if (c && hasSlashMark(c)) {
-        await clickCell(c, 120);
-      }
-    }
-    // 3. 마감 칸이 아직 남아있으면 1회 추가 클릭
-    if (getClosingStatus(row) && closingCell) {
-      await clickCell(closingCell, 200);
+      await clickCell(closingCell, 250);
+    } else {
+      console.warn('   ⚠️ [' + who + '] 마감 칸을 찾지 못했습니다.');
     }
     await sleep(150);
   }
@@ -1529,22 +1566,30 @@ if (typeof window.__neisAttendanceInitialized === 'undefined') {
           }
 
           if (toReset.length > 0) {
-            showNeisToast('🧹 ' + dayProgressPrefix + '유형 변경 학생 ' + toReset.length + '명 기존 기록 초기화 중...', '#d97706');
-            const clearSelected = await selectClearType();
-            if (clearSelected) {
-              for (const item of toReset) {
-                const who = item.st.number + '번 ' + item.st.name;
-                try {
-                  const row = await findRow(item.st.name, item.st.number).catch(() => item.row);
-                  if (row) {
-                    await clearStudentAttendance(row, who);
+            showNeisToast('🧹 ' + dayProgressPrefix + '유형 변경 학생 ' + toReset.length + '명 [깨끗이] 초기화 중...', '#d97706');
+            const cleanOn = await setCleanCheckbox(true);
+            try {
+              if (cleanOn) {
+                for (const item of toReset) {
+                  const who = item.st.number + '번 ' + item.st.name;
+                  try {
+                    const row = await findRow(item.st.name, item.st.number).catch(() => item.row);
+                    if (row) {
+                      await clearStudentAttendance(row, who);
+                    }
+                  } catch (err) {
+                    console.warn('   ⚠️ [' + who + '] 깨끗이 초기화 중 오류: ' + err.message);
                   }
-                } catch (err) {
-                  console.warn('   ⚠️ [' + who + '] 초기화 중 오류: ' + err.message);
                 }
+              } else {
+                console.warn('   ⚠️ [깨끗이] 체크박스를 활성화하지 못해 직접 덮어쓰기를 시도합니다.');
               }
-            } else {
-              console.warn('   ⚠️ 나이스 드롭다운에서 초기화(출석) 옵션을 찾지 못해 직접 덮어쓰기를 시도합니다.');
+            } finally {
+              // 예외가 발생하더라도 반드시 '깨끗이' 체크를 해제(OFF)
+              if (cleanOn) {
+                await setCleanCheckbox(false);
+                await sleep(150);
+              }
             }
           }
 
