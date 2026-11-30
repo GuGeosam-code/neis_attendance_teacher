@@ -1,11 +1,11 @@
 // ==============================================================
 // [NEIS AutoSync Extension] 사용자 출결 웹앱 연동 브릿지
-// 파일명: content_custom_app.js (버전: 3.6.3 - 상태 변경 시 '깨끗이' 체크→마감 클릭→해제 후 재입력)
+// 파일명: content_custom_app.js (버전: 3.6.4 - '깨끗이' 체크박스 단일 클릭 수정)
 // ==============================================================
 
 if (!window.__neisCustomAppBridgeLoaded) {
   window.__neisCustomAppBridgeLoaded = true;
-  console.log('%c[NEIS AutoSync Extension] ✅ 학급출첵 웹앱 연동 브릿지 가동 (v3.6.3)', 'color:#10b981;font-weight:bold;');
+  console.log('%c[NEIS AutoSync Extension] ✅ 학급출첵 웹앱 연동 브릿지 가동 (v3.6.4)', 'color:#10b981;font-weight:bold;');
 
   try {
     chrome.storage.local.set({ lastWebAppUrl: window.location.href });

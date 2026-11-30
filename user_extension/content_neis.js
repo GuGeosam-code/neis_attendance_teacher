@@ -1,6 +1,6 @@
 // ==============================================================
 // [NEIS AutoSync Extension] 나이스 4세대 일일출결 자동입력 스크립트
-// 파일명: content_neis.js (버전: 3.6.3 - 상태 변경 학생 '깨끗이' 체크 → 마감 클릭 → '깨끗이' 해제 후 재입력)
+// 파일명: content_neis.js (버전: 3.6.4 - '깨끗이' 체크박스 중복 클릭 버그 수정)
 // ==============================================================
 
 if (typeof window.__neisAttendanceInitialized === 'undefined') {
@@ -1223,7 +1223,7 @@ if (typeof window.__neisAttendanceInitialized === 'undefined') {
     return false;
   }
 
-  // '깨끗이' 체크박스 ON(true) / OFF(false) 설정
+  // '깨끗이' 체크박스 ON(true) / OFF(false) 설정 (단일 클릭으로 중복 토글 방지)
   async function setCleanCheckbox(wantChecked) {
     const cb = findCleanCheckbox();
     if (!cb) {
@@ -1235,12 +1235,20 @@ if (typeof window.__neisAttendanceInitialized === 'undefined') {
     }
 
     const clickTarget = cb.querySelector('.cl-checkbox-icon, input[type="checkbox"]') || cb;
-    fireFullClick(clickTarget, false);
+
+    // 1차: 단일 네이티브 click() 1회 (fireFullClick은 click 이벤트 2회 발생으로 ON→OFF 토글되므로 금지)
+    fireClick(clickTarget);
     await sleep(200);
 
-    // 상태가 안 바뀌었으면 컨테이너 자체를 한 번 더 클릭
+    // 2차: eXbuilder6가 mousedown/mouseup/click 1세트에 반응하는 경우 (중복 click 없음)
     if (isCleanCheckboxChecked(cb) !== wantChecked) {
-      fireFullClick(cb, false);
+      fireCellClick(clickTarget);
+      await sleep(200);
+    }
+
+    // 3차: 컨테이너 자체 단일 클릭
+    if (isCleanCheckboxChecked(cb) !== wantChecked && clickTarget !== cb) {
+      fireClick(cb);
       await sleep(200);
     }
 
@@ -1295,7 +1303,7 @@ if (typeof window.__neisAttendanceInitialized === 'undefined') {
       let successDays = 0;
       const failedDates = []; // { date, korDate, reason }
 
-      console.log('%c[나이스 출결 일괄 자동입력 시작 v3.6.0] (총 ' + totalDays + '일 / ' + records.length + '건)', 'color:#007acc;font-weight:bold;font-size:14px;');
+      console.log('%c[나이스 출결 일괄 자동입력 시작 v3.6.4] (총 ' + totalDays + '일 / ' + records.length + '건)', 'color:#007acc;font-weight:bold;font-size:14px;');
 
       for (let dayIdx = 0; dayIdx < totalDays; dayIdx++) {
         const targetDate = sortedDates[dayIdx];
