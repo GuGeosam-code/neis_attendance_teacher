@@ -70,6 +70,7 @@ import { AttendanceStatus, AttendanceRecord, AttendanceData, AttendanceRecordVal
 import { syncAttendanceWithNeis, pingNeisExtension, NeisAttendanceItem, generateNeisConsoleScript } from './lib/neisSync';
 import { ALL_EXTENSION_FILES, downloadExtensionZip } from './lib/extensionBundle';
 import { clearAllAppCaches } from './lib/clearCache';
+import { getKoreanHolidayName, isKoreanHoliday } from './lib/koreanHolidays';
 import {
   encryptText,
   decryptText,
@@ -1212,6 +1213,7 @@ export default function App() {
 
   // Helper to extract attendance records for NEIS payload
   const getNeisAttendancePayload = (targetDate: Date): NeisAttendanceItem[] => {
+    if (isKoreanHoliday(targetDate)) return [];
     const dateStr = format(targetDate, 'yyyy-MM-dd');
     const items: NeisAttendanceItem[] = [];
 
@@ -1613,10 +1615,22 @@ export default function App() {
       return;
     }
 
+    // 한국 공휴일은 출결 입력 불가
+    const holidayName = getKoreanHolidayName(date);
+    if (holidayName) {
+      toast.info(`${format(date, 'M월 d일')}은 공휴일(${holidayName})이므로 출결을 입력할 수 없습니다.`);
+      return;
+    }
+
     setSelectingStatus({ studentId, date });
   };
 
   const openStatusModal = (studentId: number, date: Date) => {
+    const holidayName = getKoreanHolidayName(date);
+    if (holidayName) {
+      toast.info(`${format(date, 'M월 d일')}은 공휴일(${holidayName})이므로 출결을 입력할 수 없습니다.`);
+      return;
+    }
     setSelectingStatus({ studentId, date });
   };
 
@@ -2221,42 +2235,65 @@ export default function App() {
                   <th className="sticky left-0 py-2 sm:py-3 px-0.5 sm:px-4 text-center text-[9px] sm:text-[11px] font-bold uppercase tracking-wider w-8 sm:w-12 bg-slate-50 border-b border-slate-200 whitespace-nowrap shadow-[1px_0_0_0_rgba(0,0,0,0.05)] z-[65]">번호</th>
                   <th className="sticky left-8 sm:left-12 py-2 sm:py-3 px-1 sm:px-4 text-center text-[9px] sm:text-[11px] font-bold uppercase tracking-wider w-11 sm:w-20 bg-slate-50 border-b border-slate-200 whitespace-nowrap shadow-[1px_0_0_0_rgba(0,0,0,0.05)] z-[65]">이름</th>
                   {weekDays.map((day) => {
+                    const holidayName = getKoreanHolidayName(day);
+                    const isHoliday = Boolean(holidayName);
                     const dayItems = getNeisAttendancePayload(day);
                     const hasChanges = dayItems.length > 0;
 
                     return (
                       <th 
                         key={day.toString()} 
-                        onClick={() => setViewingDaySummary(day)}
-                        className="py-1.5 sm:py-2.5 px-0.5 sm:px-1.5 text-center w-12 sm:w-32 bg-slate-50 hover:bg-indigo-50/60 border-b border-slate-200 cursor-pointer transition-colors select-none"
+                        onClick={() => {
+                          if (!isHoliday) setViewingDaySummary(day);
+                        }}
+                        className={cn(
+                          "py-1.5 sm:py-2.5 px-0.5 sm:px-1.5 text-center w-12 sm:w-32 border-b border-slate-200 transition-colors select-none",
+                          isHoliday
+                            ? "bg-rose-50/80 cursor-default"
+                            : "bg-slate-50 hover:bg-indigo-50/60 cursor-pointer"
+                        )}
                       >
-                        <div className="flex items-center justify-center gap-1 sm:gap-1.5">
+                        <div className="flex items-center justify-center gap-1 sm:gap-1.5 flex-wrap">
                           <button 
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setViewingDaySummary(day);
+                              if (!isHoliday) setViewingDaySummary(day);
                             }}
-                            className="flex items-center justify-center group focus:outline-none cursor-pointer"
-                            title={`${format(day, 'M월 d일 (E)', { locale: ko })} 출결 변동 명단 열기`}
+                            className={cn(
+                              "flex items-center justify-center group focus:outline-none",
+                              isHoliday ? "cursor-default" : "cursor-pointer"
+                            )}
+                            title={isHoliday ? `${format(day, 'M월 d일 (E)', { locale: ko })} · 공휴일(${holidayName})` : `${format(day, 'M월 d일 (E)', { locale: ko })} 출결 변동 명단 열기`}
                           >
                             <span className={cn(
-                              "text-[9px] sm:text-[11px] font-black px-1.5 sm:px-2 py-0.5 sm:py-1 flex items-center justify-center rounded-full transition-all whitespace-nowrap cursor-pointer group-hover:scale-105",
-                              isSameDay(day, startOfToday()) 
-                                ? "bg-indigo-600 text-white shadow-md shadow-indigo-100 ring-2 ring-indigo-200" 
-                                : "text-slate-700 hover:bg-slate-200/90 group-hover:bg-indigo-50 group-hover:text-indigo-600"
+                              "text-[9px] sm:text-[11px] font-black px-1.5 sm:px-2 py-0.5 sm:py-1 flex items-center justify-center rounded-full transition-all whitespace-nowrap",
+                              isHoliday
+                                ? "bg-rose-100 text-rose-600 ring-1 ring-rose-200"
+                                : isSameDay(day, startOfToday()) 
+                                  ? "bg-indigo-600 text-white shadow-md shadow-indigo-100 ring-2 ring-indigo-200 cursor-pointer group-hover:scale-105" 
+                                  : "text-slate-700 hover:bg-slate-200/90 group-hover:bg-indigo-50 group-hover:text-indigo-600 cursor-pointer group-hover:scale-105"
                             )}>
                               {format(day, 'd')}
                               <span className={cn(
                                 "text-[7px] sm:text-[9px] font-bold ml-0.5 sm:ml-1",
-                                isSameDay(day, startOfToday()) ? "text-indigo-100" : "text-slate-400 group-hover:text-indigo-400"
+                                isHoliday
+                                  ? "text-rose-500"
+                                  : isSameDay(day, startOfToday()) ? "text-indigo-100" : "text-slate-400 group-hover:text-indigo-400"
                               )}>
                                 ({format(day, 'E', { locale: ko })})
                               </span>
                             </span>
                           </button>
 
-                          {!isMobile && (
+                          {isHoliday ? (
+                            <span
+                              className="px-1.5 py-0.5 rounded-md bg-rose-500 text-white text-[8px] sm:text-[10px] font-black whitespace-nowrap shadow-2xs"
+                              title={`공휴일: ${holidayName} (출결 입력 불가)`}
+                            >
+                              {holidayName}
+                            </span>
+                          ) : !isMobile && (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -2335,19 +2372,34 @@ export default function App() {
                         const record = records[dateKey];
                         const status = record?.status || 'attendance';
                         const info = getStatusInfo(status);
+                        const holidayName = getKoreanHolidayName(day);
+                        const isHoliday = Boolean(holidayName);
+                        const isHolidayBlocked = isHoliday && status === 'attendance';
                         
                         return (
-                          <td key={day.toString()} className="p-0.5 sm:p-1 border-b border-slate-100">
+                          <td
+                            key={day.toString()}
+                            className={cn(
+                              "p-0.5 sm:p-1 border-b border-slate-100",
+                              isHoliday && "bg-rose-50/40"
+                            )}
+                          >
                             <button
                               onClick={() => toggleAttendance(student.id, day)}
+                              disabled={isHolidayBlocked}
+                              title={isHolidayBlocked ? `${holidayName} (공휴일 - 출결 입력 불가)` : undefined}
                               className={cn(
                                 "w-full h-8 sm:h-10 rounded-md sm:rounded-lg flex flex-col items-center justify-center transition-all border",
-                                status === 'attendance' 
-                                  ? "bg-white border-transparent hover:border-slate-200" 
-                                  : cn(info.bgColor, "border-transparent", info.color)
+                                isHolidayBlocked
+                                  ? "bg-rose-50/60 border-transparent cursor-not-allowed"
+                                  : status === 'attendance' 
+                                    ? "bg-white border-transparent hover:border-slate-200 cursor-pointer" 
+                                    : cn(info.bgColor, "border-transparent cursor-pointer", info.color)
                               )}
                             >
-                              {status !== 'attendance' && (
+                              {isHolidayBlocked ? (
+                                <span className="text-[8px] sm:text-[10px] font-bold text-rose-300 select-none">휴일</span>
+                              ) : status !== 'attendance' ? (
                                 <>
                                   <span className="text-[9px] sm:text-sm font-bold leading-none mb-0.5">
                                     {info.shortLabel}
@@ -2355,8 +2407,7 @@ export default function App() {
                                   </span>
                                   <div className={cn("w-0.5 h-0.5 sm:w-1 sm:h-1 rounded-full", info.color.replace('text', 'bg'))} />
                                 </>
-                              )}
-                              {status === 'attendance' && (
+                              ) : (
                                 <div className="w-0.5 h-0.5 sm:w-1.5 sm:h-1.5 rounded-full bg-slate-100 sm:bg-slate-200 group-hover:bg-indigo-200 transition-colors" />
                               )}
                             </button>
