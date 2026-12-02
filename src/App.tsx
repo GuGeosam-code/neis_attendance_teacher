@@ -70,7 +70,15 @@ import { AttendanceStatus, AttendanceRecord, AttendanceData, AttendanceRecordVal
 import { syncAttendanceWithNeis, pingNeisExtension, NeisAttendanceItem, generateNeisConsoleScript } from './lib/neisSync';
 import { ALL_EXTENSION_FILES, downloadExtensionZip } from './lib/extensionBundle';
 import { clearAllAppCaches } from './lib/clearCache';
-import { getKoreanHolidayName, isKoreanHoliday } from './lib/koreanHolidays';
+import {
+  getKoreanHolidayName,
+  fetchAnnualKoreanHolidays,
+  searchNeisSchools,
+  fetchNeisSchoolHolidays,
+  EMPTY_HOLIDAY_SETTINGS,
+  type HolidaySettings,
+  type NeisSchoolInfo,
+} from './lib/koreanHolidays';
 import {
   encryptText,
   decryptText,
@@ -322,6 +330,34 @@ export default function App() {
   });
   const [isEditingPresets, setIsEditingPresets] = useState(false);
   const [newPresetInput, setNewPresetInput] = useState('');
+
+  // 한국 공휴일(API) + 학교 나이스 학사일정 + 수동 휴일 설정
+  const [apiHolidays, setApiHolidays] = useState<Record<string, string>>({});
+  const [holidaySettings, setHolidaySettings] = useState<HolidaySettings>(() => {
+    try {
+      const saved = localStorage.getItem('attendance_holiday_settings_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object') {
+          return {
+            neisSchool: parsed.neisSchool || null,
+            neisApiKey: typeof parsed.neisApiKey === 'string' ? decryptText(parsed.neisApiKey) : '',
+            neisHolidays: parsed.neisHolidays || {},
+            customHolidays: parsed.customHolidays || {},
+            removedHolidays: Array.isArray(parsed.removedHolidays) ? parsed.removedHolidays : [],
+          };
+        }
+      }
+    } catch (_) {}
+    return EMPTY_HOLIDAY_SETTINGS;
+  });
+  const [isHolidayModalOpen, setIsHolidayModalOpen] = useState(false);
+  const [schoolSearchQuery, setSchoolSearchQuery] = useState('');
+  const [schoolSearchResults, setSchoolSearchResults] = useState<NeisSchoolInfo[]>([]);
+  const [isSearchingSchool, setIsSearchingSchool] = useState(false);
+  const [isFetchingNeisSchedule, setIsFetchingNeisSchedule] = useState(false);
+  const [newHolidayDate, setNewHolidayDate] = useState(() => format(new Date(), 'yyyy-MM-dd'));
+  const [newHolidayName, setNewHolidayName] = useState('');
   const [neisModalTab, setNeisModalTab] = useState<'sync' | 'extension'>('sync');
   const [extensionStatus, setExtensionStatus] = useState<'connected' | 'disconnected' | 'checking'>('checking');
   const [extensionVersion, setExtensionVersion] = useState<string>('3.5.0');
@@ -544,6 +580,22 @@ export default function App() {
             try {
               localStorage.setItem('attendance_memo_presets_v1', JSON.stringify(loaded));
             } catch (e) {}
+          }
+        }).catch(() => {});
+
+        // Fetch holiday & NEIS school schedule settings if exists
+        const holidayRef = doc(db, 'users', firebaseUser.uid, 'settings', 'holidaySettings');
+        getDoc(holidayRef).then(docSnap => {
+          if (docSnap.exists()) {
+            const d = docSnap.data();
+            const loaded: HolidaySettings = {
+              neisSchool: d.neisSchool || null,
+              neisApiKey: typeof d.neisApiKey === 'string' ? decryptText(d.neisApiKey, firebaseUser.uid) : '',
+              neisHolidays: d.neisHolidays || {},
+              customHolidays: d.customHolidays || {},
+              removedHolidays: Array.isArray(d.removedHolidays) ? d.removedHolidays : [],
+            };
+            setHolidaySettings(loaded);
           }
         }).catch(() => {});
 
@@ -976,6 +1028,52 @@ export default function App() {
     }
   };
 
+  // 연도별 온라인 한국 공휴일 자동 불러오기 (매년 자동 갱신)
+  const activeYear = currentDate.getFullYear();
+  useEffect(() => {
+    let cancelled = false;
+    fetchAnnualKoreanHolidays(activeYear).then(map => {
+      if (!cancelled && Object.keys(map).length > 0) {
+        setApiHolidays(prev => ({ ...prev, ...map }));
+      }
+    });
+    return () => { cancelled = true; };
+  }, [activeYear]);
+
+  // 휴일 설정 저장 (로컬 + Cloud 동기화)
+  const saveHolidaySettings = async (next: HolidaySettings) => {
+    setHolidaySettings(next);
+    try {
+      localStorage.setItem('attendance_holiday_settings_v1', JSON.stringify({
+        ...next,
+        neisApiKey: next.neisApiKey ? encryptText(next.neisApiKey) : '',
+      }));
+    } catch (_) {}
+    if (user) {
+      try {
+        const holidayRef = doc(db, 'users', user.uid, 'settings', 'holidaySettings');
+        await setDoc(holidayRef, {
+          neisSchool: next.neisSchool || null,
+          neisApiKey: next.neisApiKey ? encryptText(next.neisApiKey, user.uid) : '',
+          neisHolidays: next.neisHolidays || {},
+          customHolidays: next.customHolidays || {},
+          removedHolidays: next.removedHolidays || [],
+          updatedAt: serverTimestamp(),
+        });
+      } catch (e) {
+        console.error('Failed to sync holiday settings:', e);
+      }
+    }
+  };
+
+  // 통합 휴일 판별 헬퍼 (수동 해제 > 수동 추가 > 나이스 학사일정 > 온라인 API 공휴일 > 내장 공휴일)
+  const getHolidayName = (date: Date | string): string | null => {
+    return getKoreanHolidayName(date, apiHolidays, holidaySettings);
+  };
+  const isHolidayDate = (date: Date | string): boolean => {
+    return getHolidayName(date) !== null;
+  };
+
   // 메모가 등록된 학생 목록 (번호순)
   const memoStudentList = useMemo(() => {
     return Object.entries(studentMemos)
@@ -1213,7 +1311,7 @@ export default function App() {
 
   // Helper to extract attendance records for NEIS payload
   const getNeisAttendancePayload = (targetDate: Date): NeisAttendanceItem[] => {
-    if (isKoreanHoliday(targetDate)) return [];
+    if (isHolidayDate(targetDate)) return [];
     const dateStr = format(targetDate, 'yyyy-MM-dd');
     const items: NeisAttendanceItem[] = [];
 
@@ -1615,10 +1713,10 @@ export default function App() {
       return;
     }
 
-    // 한국 공휴일은 출결 입력 불가
-    const holidayName = getKoreanHolidayName(date);
+    // 한국 공휴일 및 학교 휴업일은 출결 입력 불가
+    const holidayName = getHolidayName(date);
     if (holidayName) {
-      toast.info(`${format(date, 'M월 d일')}은 공휴일(${holidayName})이므로 출결을 입력할 수 없습니다.`);
+      toast.info(`${format(date, 'M월 d일')}은 휴일(${holidayName})이므로 출결을 입력할 수 없습니다.`);
       return;
     }
 
@@ -1626,9 +1724,9 @@ export default function App() {
   };
 
   const openStatusModal = (studentId: number, date: Date) => {
-    const holidayName = getKoreanHolidayName(date);
+    const holidayName = getHolidayName(date);
     if (holidayName) {
-      toast.info(`${format(date, 'M월 d일')}은 공휴일(${holidayName})이므로 출결을 입력할 수 없습니다.`);
+      toast.info(`${format(date, 'M월 d일')}은 휴일(${holidayName})이므로 출결을 입력할 수 없습니다.`);
       return;
     }
     setSelectingStatus({ studentId, date });
@@ -2235,7 +2333,7 @@ export default function App() {
                   <th className="sticky left-0 py-2 sm:py-3 px-0.5 sm:px-4 text-center text-[9px] sm:text-[11px] font-bold uppercase tracking-wider w-8 sm:w-12 bg-slate-50 border-b border-slate-200 whitespace-nowrap shadow-[1px_0_0_0_rgba(0,0,0,0.05)] z-[65]">번호</th>
                   <th className="sticky left-8 sm:left-12 py-2 sm:py-3 px-1 sm:px-4 text-center text-[9px] sm:text-[11px] font-bold uppercase tracking-wider w-11 sm:w-20 bg-slate-50 border-b border-slate-200 whitespace-nowrap shadow-[1px_0_0_0_rgba(0,0,0,0.05)] z-[65]">이름</th>
                   {weekDays.map((day) => {
-                    const holidayName = getKoreanHolidayName(day);
+                    const holidayName = getHolidayName(day);
                     const isHoliday = Boolean(holidayName);
                     const dayItems = getNeisAttendancePayload(day);
                     const hasChanges = dayItems.length > 0;
@@ -2372,7 +2470,7 @@ export default function App() {
                         const record = records[dateKey];
                         const status = record?.status || 'attendance';
                         const info = getStatusInfo(status);
-                        const holidayName = getKoreanHolidayName(day);
+                        const holidayName = getHolidayName(day);
                         const isHoliday = Boolean(holidayName);
                         const isHolidayBlocked = isHoliday && status === 'attendance';
                         
@@ -4166,6 +4264,17 @@ export default function App() {
             <button
               onClick={() => {
                 setIsManageMenuOpen(false);
+                setIsHolidayModalOpen(true);
+              }}
+              className="w-full px-4 py-2.5 text-left text-xs font-bold text-rose-700 hover:bg-rose-50 flex items-center gap-2.5 transition-colors cursor-pointer"
+            >
+              <Calendar size={15} className="text-rose-500" />
+              <span>휴일 · 학사일정 관리</span>
+            </button>
+            <div className="my-1 border-t border-slate-100" />
+            <button
+              onClick={() => {
+                setIsManageMenuOpen(false);
                 document.getElementById('attendance-json-import-input')?.click();
               }}
               className="w-full px-4 py-2.5 text-left text-xs font-bold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 transition-colors cursor-pointer"
@@ -4875,6 +4984,360 @@ export default function App() {
                 </div>
               </div>
             </div>
+          </div>
+        );
+      })()}
+
+      {/* Holiday & NEIS School Schedule Management Modal */}
+      {isHolidayModalOpen && (() => {
+        const apiYearCount = Object.keys(apiHolidays).filter(d => d.startsWith(`${activeYear}-`)).length;
+        const neisYearEntries = Object.entries(holidaySettings.neisHolidays || {})
+          .filter(([d]) => d.startsWith(`${activeYear}-`))
+          .sort(([a], [b]) => a.localeCompare(b));
+        const customEntries = Object.entries(holidaySettings.customHolidays || {})
+          .sort(([a], [b]) => a.localeCompare(b));
+        const removedList = [...(holidaySettings.removedHolidays || [])].sort();
+
+        const handleSearchSchool = async () => {
+          if (!schoolSearchQuery.trim()) {
+            toast.info('학교 이름을 입력해주세요.');
+            return;
+          }
+          setIsSearchingSchool(true);
+          try {
+            const results = await searchNeisSchools(schoolSearchQuery, holidaySettings.neisApiKey);
+            setSchoolSearchResults(results);
+            if (results.length === 0) {
+              toast.info('검색된 학교가 없습니다.');
+            }
+          } catch (e) {
+            toast.error('학교 검색 중 오류가 발생했습니다.');
+          } finally {
+            setIsSearchingSchool(false);
+          }
+        };
+
+        const handleSyncNeisSchedule = async (schoolOverride?: NeisSchoolInfo) => {
+          const targetSchool = schoolOverride || holidaySettings.neisSchool;
+          if (!targetSchool) {
+            toast.info('먼저 학교를 검색하여 선택해주세요.');
+            return;
+          }
+          setIsFetchingNeisSchedule(true);
+          try {
+            const res = await fetchNeisSchoolHolidays(
+              targetSchool.officeCode,
+              targetSchool.schoolCode,
+              activeYear,
+              holidaySettings.neisApiKey
+            );
+            const mergedNeis = { ...(holidaySettings.neisHolidays || {}), ...res.holidays };
+            await saveHolidaySettings({
+              ...holidaySettings,
+              neisSchool: targetSchool,
+              neisHolidays: mergedNeis,
+            });
+            if (res.limitedWithoutKey) {
+              toast.success(`${targetSchool.schoolName} ${activeYear}년 휴업일 ${res.totalFound}건을 불러왔습니다. (API 키 입력 시 1년 전체 수집 가능)`);
+            } else {
+              toast.success(`${targetSchool.schoolName} ${activeYear}년 학사일정 휴업일 ${res.totalFound}건을 모두 불러왔습니다!`);
+            }
+          } catch (e) {
+            toast.error('나이스 학사일정을 불러오는 중 오류가 발생했습니다.');
+          } finally {
+            setIsFetchingNeisSchedule(false);
+          }
+        };
+
+        const handleAddCustomHoliday = () => {
+          if (!newHolidayDate) {
+            toast.error('날짜를 선택해주세요.');
+            return;
+          }
+          const label = newHolidayName.trim() || '휴업일';
+          const nextCustom = { ...(holidaySettings.customHolidays || {}), [newHolidayDate]: label };
+          const nextRemoved = (holidaySettings.removedHolidays || []).filter(d => d !== newHolidayDate);
+          saveHolidaySettings({
+            ...holidaySettings,
+            customHolidays: nextCustom,
+            removedHolidays: nextRemoved,
+          });
+          setNewHolidayName('');
+          toast.success(`${newHolidayDate} (${label}) 휴일로 지정되었습니다.`);
+        };
+
+        const handleRemoveCustomHoliday = (dateStr: string) => {
+          const nextCustom = { ...(holidaySettings.customHolidays || {}) };
+          delete nextCustom[dateStr];
+          saveHolidaySettings({ ...holidaySettings, customHolidays: nextCustom });
+          toast.success(`${dateStr} 수동 휴일이 삭제되었습니다.`);
+        };
+
+        const handleToggleRemovedHoliday = (dateStr: string) => {
+          const exists = (holidaySettings.removedHolidays || []).includes(dateStr);
+          const nextRemoved = exists
+            ? (holidaySettings.removedHolidays || []).filter(d => d !== dateStr)
+            : [...(holidaySettings.removedHolidays || []), dateStr];
+          saveHolidaySettings({ ...holidaySettings, removedHolidays: nextRemoved });
+          toast.success(exists ? `${dateStr} 휴일 적용으로 복원되었습니다.` : `${dateStr} 정상 수업일로 해제되었습니다.`);
+        };
+
+        return (
+          <div
+            className="fixed inset-0 z-[200] flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-sm"
+            onClick={() => setIsHolidayModalOpen(false)}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 12 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-xl bg-white rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh] border border-slate-100"
+            >
+              {/* Header */}
+              <div className="px-5 py-4 bg-gradient-to-r from-rose-500 to-pink-600 text-white flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-2xl bg-white/20 flex items-center justify-center">
+                    <Calendar size={20} className="text-white" />
+                  </div>
+                  <div>
+                    <h3 className="font-black text-base leading-tight">휴일 · 학사일정 관리</h3>
+                    <p className="text-[11px] text-rose-100 font-medium">
+                      공휴일·재량휴업일·방학 자동 연동 및 수동 지정
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setIsHolidayModalOpen(false)}
+                  className="p-2 rounded-xl hover:bg-white/20 transition-colors cursor-pointer"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              {/* Body */}
+              <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+                {/* 1. Online Auto Public Holidays Status */}
+                <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200/80 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-black text-emerald-800 flex items-center gap-1.5">
+                      <CheckCircle size={14} className="text-emerald-600" />
+                      <span>대한민국 법정·대체·임시공휴일 매년 자동 연동 중</span>
+                    </div>
+                    <p className="text-[11px] text-emerald-700 mt-0.5">
+                      {activeYear}년 공휴일 API 연동 완료 ({apiYearCount > 0 ? `${apiYearCount}일 수신` : '기본 내장 목록 적용 중'})
+                    </p>
+                  </div>
+                  <button
+                    onClick={async () => {
+                      localStorage.removeItem(`kr_holidays_api_cache_${activeYear}`);
+                      const map = await fetchAnnualKoreanHolidays(activeYear);
+                      if (Object.keys(map).length > 0) {
+                        setApiHolidays(prev => ({ ...prev, ...map }));
+                        toast.success(`${activeYear}년 한국 공휴일 ${Object.keys(map).length}건을 최신화했습니다.`);
+                      } else {
+                        toast.info('오프라인 상태이거나 API 응답이 없어 기본 공휴일을 유지합니다.');
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl bg-white border border-emerald-200 hover:bg-emerald-100 text-emerald-700 text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <RefreshCw size={12} />
+                    <span>갱신</span>
+                  </button>
+                </div>
+
+                {/* 2. NEIS School Schedule Sync */}
+                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-black text-slate-800">🏫 우리 학교 나이스 학사일정 연동 (재량휴업일·개교기념일·방학)</h4>
+                    {holidaySettings.neisSchool && (
+                      <button
+                        onClick={() => {
+                          saveHolidaySettings({ ...holidaySettings, neisSchool: null, neisHolidays: {} });
+                          toast.success('학교 학사일정 연동이 해제되었습니다.');
+                        }}
+                        className="text-[10px] font-bold text-rose-500 hover:underline cursor-pointer"
+                      >
+                        연동 해제
+                      </button>
+                    )}
+                  </div>
+
+                  {holidaySettings.neisSchool ? (
+                    <div className="p-3 rounded-xl bg-white border border-indigo-200 flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-black text-indigo-800">
+                          {holidaySettings.neisSchool.schoolName}
+                          <span className="ml-1.5 text-[10px] font-bold text-slate-400">
+                            ({holidaySettings.neisSchool.officeName})
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          {activeYear}년 불러온 학교 휴업일: <strong>{neisYearEntries.length}일</strong>
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => handleSyncNeisSchedule()}
+                        disabled={isFetchingNeisSchedule}
+                        className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer shrink-0"
+                      >
+                        {isFetchingNeisSchedule ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
+                        <span>{activeYear}년 불러오기</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          placeholder="학교명 검색 (예: OO고등학교)"
+                          value={schoolSearchQuery}
+                          onChange={(e) => setSchoolSearchQuery(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleSearchSchool();
+                          }}
+                          className="flex-1 px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                        />
+                        <button
+                          onClick={handleSearchSchool}
+                          disabled={isSearchingSchool}
+                          className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black cursor-pointer shrink-0"
+                        >
+                          {isSearchingSchool ? '검색 중...' : '검색'}
+                        </button>
+                      </div>
+
+                      {schoolSearchResults.length > 0 && (
+                        <div className="max-h-36 overflow-y-auto bg-white rounded-xl border border-slate-200 divide-y divide-slate-100">
+                          {schoolSearchResults.map(sc => (
+                            <button
+                              key={`${sc.officeCode}-${sc.schoolCode}`}
+                              onClick={() => {
+                                setSchoolSearchResults([]);
+                                setSchoolSearchQuery('');
+                                handleSyncNeisSchedule(sc);
+                              }}
+                              className="w-full px-3 py-2 text-left hover:bg-indigo-50 transition-colors cursor-pointer"
+                            >
+                              <div className="text-xs font-black text-slate-800">{sc.schoolName}</div>
+                              <div className="text-[10px] text-slate-400">{sc.officeName} · {sc.address}</div>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Optional NEIS Open API Key */}
+                  <div className="pt-2 border-t border-slate-200/70 space-y-1">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[10px] font-bold text-slate-500">
+                        나이스 Open API 키 (선택 · open.neis.go.kr 무료 발급 시 1년 전체 100% 수집)
+                      </label>
+                    </div>
+                    <input
+                      type="password"
+                      placeholder="API 키가 있으면 입력 (없어도 기본 월별 조회 가능)"
+                      value={holidaySettings.neisApiKey || ''}
+                      onChange={(e) => setHolidaySettings(prev => ({ ...prev, neisApiKey: e.target.value }))}
+                      onBlur={() => saveHolidaySettings(holidaySettings)}
+                      className="w-full px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                    />
+                  </div>
+                </div>
+
+                {/* 3. Manual Custom Holiday Add / Override */}
+                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">
+                  <h4 className="text-xs font-black text-slate-800">📌 수동 휴일 추가 (재량휴업일 · 개교기념일 · 수능일 등)</h4>
+                  <div className="flex flex-wrap gap-1.5">
+                    <input
+                      type="date"
+                      value={newHolidayDate}
+                      onChange={(e) => setNewHolidayDate(e.target.value)}
+                      className="px-2.5 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700 focus:outline-none focus:ring-2 focus:ring-rose-400"
+                    />
+                    <input
+                      type="text"
+                      placeholder="예: 재량휴업일, 개교기념일"
+                      value={newHolidayName}
+                      onChange={(e) => setNewHolidayName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handleAddCustomHoliday();
+                      }}
+                      className="flex-1 min-w-[140px] px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-rose-400"
+                    />
+                    <button
+                      onClick={handleAddCustomHoliday}
+                      className="px-3.5 py-2 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-black flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      <Plus size={13} />
+                      <span>휴일 추가</span>
+                    </button>
+                  </div>
+
+                  {customEntries.length > 0 && (
+                    <div className="space-y-1.5 pt-1">
+                      <div className="text-[11px] font-bold text-slate-500">직접 추가한 휴일 ({customEntries.length}건)</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {customEntries.map(([d, label]) => (
+                          <span
+                            key={d}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-rose-100 text-rose-800 text-[11px] font-bold"
+                          >
+                            <span>{d} ({label})</span>
+                            <button
+                              onClick={() => handleRemoveCustomHoliday(d)}
+                              className="hover:text-rose-950 cursor-pointer"
+                              title="삭제"
+                            >
+                              <X size={12} />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {neisYearEntries.length > 0 && (
+                    <div className="space-y-1.5 pt-2 border-t border-slate-200/70">
+                      <div className="text-[11px] font-bold text-slate-500">
+                        나이스 학사일정 휴업일 ({activeYear}년 · {neisYearEntries.length}건 — 클릭 시 수업일로 예외 해제)
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                        {neisYearEntries.map(([d, label]) => {
+                          const isRemoved = removedList.includes(d);
+                          return (
+                            <button
+                              key={d}
+                              onClick={() => handleToggleRemovedHoliday(d)}
+                              className={cn(
+                                "px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer",
+                                isRemoved
+                                  ? "bg-slate-100 text-slate-400 border-slate-200 line-through"
+                                  : "bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100"
+                              )}
+                              title={isRemoved ? '클릭하여 휴일로 복원' : '클릭하여 정상 수업일로 해제'}
+                            >
+                              {d.slice(5)} {label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Footer */}
+              <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200/80 flex justify-end">
+                <button
+                  onClick={() => setIsHolidayModalOpen(false)}
+                  className="px-5 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-xl font-black text-xs transition-colors cursor-pointer"
+                >
+                  닫기
+                </button>
+              </div>
+            </motion.div>
           </div>
         );
       })()}
