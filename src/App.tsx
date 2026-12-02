@@ -2384,14 +2384,7 @@ export default function App() {
                             </span>
                           </button>
 
-                          {isHoliday ? (
-                            <span
-                              className="px-1.5 py-0.5 rounded-md bg-rose-500 text-white text-[8px] sm:text-[10px] font-black whitespace-nowrap shadow-2xs"
-                              title={`공휴일: ${holidayName} (출결 입력 불가)`}
-                            >
-                              {holidayName}
-                            </span>
-                          ) : !isMobile && (
+                          {!isHoliday && !isMobile && (
                             <button
                               type="button"
                               onClick={(e) => {
