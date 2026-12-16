@@ -103,16 +103,12 @@ import {
   loadAllFromGoogleSheet,
 } from './lib/googleSheets';
 export { syncAttendanceWithNeis };
-import { auth, googleProvider } from './lib/firebase';
-import { 
-  onAuthStateChanged, 
-  signInWithPopup, 
-  signInWithRedirect,
-  getRedirectResult,
-  signOut, 
-  GoogleAuthProvider,
-  User as FirebaseUser 
-} from 'firebase/auth';
+import {
+  type GoogleUserProfile,
+  getStoredGoogleUser,
+  signInWithGoogleGis,
+  signOutGoogleGis,
+} from './lib/googleAuth';
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -431,7 +427,7 @@ export default function App() {
     const isTouchMac = /Macintosh/i.test(ua) && (navigator.maxTouchPoints && navigator.maxTouchPoints > 1);
     return isMobileUA || isTouchMac || window.innerWidth < 640;
   });
-  const [user, setUser] = useState<FirebaseUser | null>(null);
+  const [user, setUser] = useState<GoogleUserProfile | null>(() => getStoredGoogleUser());
   const [isAuthLoading, setIsAuthLoading] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false);
   
@@ -498,43 +494,20 @@ export default function App() {
     
     const timer = setInterval(checkOfflineReady, 3000);
 
-    // Firebase Auth Listener (인증 전용 - 학생 데이터는 교사 본인의 구글 시트에만 저장)
-    const unsubscribeAuth = onAuthStateChanged(auth, (firebaseUser) => {
-      setUser(firebaseUser);
-      setIsAuthLoading(false);
+    // 순수 구글 로그인(GIS) 세션 복원 (Firebase 미사용 - 학생 데이터는 교사 개인 구글 시트에만 저장)
+    const savedUser = getStoredGoogleUser();
+    setUser(savedUser);
+    setIsAuthLoading(false);
+    if (savedUser) {
+      const cachedSid = getSavedSpreadsheetId(savedUser.email);
+      if (cachedSid) setSpreadsheetId(cachedSid);
 
-      if (firebaseUser) {
-        const cachedSid = getSavedSpreadsheetId(firebaseUser.email);
-        if (cachedSid) setSpreadsheetId(cachedSid);
-
-        const existingToken = getGoogleAccessToken(firebaseUser.email);
-        if (existingToken) {
-          setGoogleAccessToken(existingToken);
-          connectAndLoadGoogleSheet(existingToken, firebaseUser.email, true);
-        }
-      } else {
-        setGoogleAccessToken(null);
-        setSpreadsheetId(null);
-        isSheetLoadedRef.current = false;
+      const existingToken = getGoogleAccessToken(savedUser.email);
+      if (existingToken) {
+        setGoogleAccessToken(existingToken);
+        connectAndLoadGoogleSheet(existingToken, savedUser.email, true);
       }
-    });
-
-    // Check if coming back from redirect login
-    getRedirectResult(auth).then((result) => {
-      if (result?.user) {
-        const credential = GoogleAuthProvider.credentialFromResult(result);
-        const token = credential?.accessToken || null;
-        if (token) {
-          saveGoogleAccessToken(token, result.user.email);
-          setGoogleAccessToken(token);
-          connectAndLoadGoogleSheet(token, result.user.email, true);
-        }
-        toast.success('구글 계정으로 로그인되었습니다.');
-      }
-    }).catch((error) => {
-      console.error('Redirect login error:', error);
-      toast.error('로그인 중 오류가 발생했습니다.');
-    });
+    }
 
     return () => {
       window.removeEventListener('online', handleOnline);
@@ -542,7 +515,6 @@ export default function App() {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
       window.removeEventListener('resize', handleCheckMobile);
       clearInterval(timer);
-      unsubscribeAuth();
     };
   }, []);
 
@@ -664,36 +636,30 @@ export default function App() {
 
   const handleLogin = async () => {
     try {
-      const result = await signInWithPopup(auth, googleProvider);
-      const credential = GoogleAuthProvider.credentialFromResult(result);
-      const token = credential?.accessToken || null;
-      if (token) {
-        saveGoogleAccessToken(token, result.user.email);
-        setGoogleAccessToken(token);
-        await connectAndLoadGoogleSheet(token, result.user.email, true);
-      } else {
-        toast.success('로그인되었습니다. 구글 시트 권한을 확인해주세요.');
-      }
+      const { accessToken, user: googleUser } = await signInWithGoogleGis('select_account');
+      setUser(googleUser);
+      setGoogleAccessToken(accessToken);
+      await connectAndLoadGoogleSheet(accessToken, googleUser.email, true);
     } catch (error: any) {
-      console.error('Popup login error:', error);
-      if (error.code === 'auth/popup-blocked' || error.code === 'auth/internal-error') {
-        toast.info('팝업이 차단되었습니다. 페이지 이동 방식으로 로그인을 시도합니다.', { duration: 3000 });
-        try {
-          await signInWithRedirect(auth, googleProvider);
-        } catch (redirectError) {
-          console.error('Redirect login error:', redirectError);
-          toast.error('로그인에 실패했습니다. 브라우저 팝업/쿠키 설정을 확인해주세요.');
-        }
-      } else if (error.code !== 'auth/popup-closed-by-user') {
-        toast.error('로그인에 실패했습니다.');
+      if (error?.message === 'POPUP_CLOSED') return;
+      if (error?.message === 'MISSING_CLIENT_ID') {
+        toast.error('구글 OAuth 클라이언트 ID가 아직 설정되지 않았습니다.', {
+          description: '관리자가 GitHub 저장소 변수(VITE_GOOGLE_CLIENT_ID)를 등록하면 바로 로그인할 수 있습니다.',
+          duration: 6000,
+        });
+        return;
       }
+      console.error('Google GIS login error:', error);
+      toast.error('구글 로그인에 실패했습니다.', {
+        description: error?.message || '팝업 차단 설정을 확인한 뒤 다시 시도해 주세요.',
+      });
     }
   };
 
   const handleLogout = async () => {
     try {
-      await signOut(auth);
-      clearGoogleAccessToken();
+      signOutGoogleGis(googleAccessToken);
+      setUser(null);
       setGoogleAccessToken(null);
       setSpreadsheetId(null);
       setSpreadsheetTitle('');
@@ -719,19 +685,22 @@ export default function App() {
       return { token: existing, email: user?.email };
     }
     try {
-      const result = await signInWithPopup(auth, googleProvider);
-      const credential = GoogleAuthProvider.credentialFromResult(result);
-      const token = credential?.accessToken || null;
-      if (token) {
-        saveGoogleAccessToken(token, result.user.email);
-        setGoogleAccessToken(token);
-        return { token, email: result.user.email };
-      }
-      return null;
+      const { accessToken, user: googleUser } = await signInWithGoogleGis(user ? '' : 'select_account');
+      setUser(googleUser);
+      setGoogleAccessToken(accessToken);
+      return { token: accessToken, email: googleUser.email };
     } catch (err: any) {
-      if (err?.code !== 'auth/popup-closed-by-user') {
-        toast.error('구글 시트 인증에 실패했습니다.');
+      if (err?.message === 'POPUP_CLOSED') return null;
+      if (err?.message === 'MISSING_CLIENT_ID') {
+        toast.error('구글 OAuth 클라이언트 ID가 아직 설정되지 않았습니다.', {
+          description: '관리자가 GitHub 저장소 변수(VITE_GOOGLE_CLIENT_ID)를 등록하면 구글 시트 저장이 활성화됩니다.',
+          duration: 6000,
+        });
+        return null;
       }
+      toast.error('구글 시트 인증에 실패했습니다.', {
+        description: err?.message || '다시 시도해 주세요.',
+      });
       return null;
     }
   };
@@ -2089,7 +2058,13 @@ export default function App() {
                 <Loader2 size={20} className="text-slate-300 animate-spin" />
               ) : user ? (
                 <div className="flex items-center gap-2">
-                  <img src={user.photoURL || ''} alt="" className="w-8 h-8 rounded-full border border-slate-200" />
+                  {user.picture ? (
+                    <img src={user.picture} alt="" className="w-8 h-8 rounded-full border border-slate-200" />
+                  ) : (
+                    <div className="w-8 h-8 rounded-full bg-indigo-100 text-indigo-700 font-black text-xs flex items-center justify-center border border-indigo-200">
+                      {(user.name || user.email || 'T').slice(0, 1)}
+                    </div>
+                  )}
                   <button onClick={handleLogout} className="p-2 hover:bg-slate-100 rounded-full transition-colors text-slate-400" title="로그아웃">
                     <LogOut size={18} />
                   </button>
