@@ -60,7 +60,9 @@ import {
   ChevronDown,
   ChevronUp,
   Minus,
-  StickyNote
+  StickyNote,
+  FileSpreadsheet,
+  Sparkles
 } from 'lucide-react';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -82,105 +84,61 @@ import {
 import {
   encryptText,
   decryptText,
-  isEncryptedText,
   encryptStudentList,
   decryptStudentList,
-  isStudentListEncrypted,
   encryptAttendanceData,
   decryptAttendanceData,
 } from './lib/crypto';
+import {
+  NEIS_OFFICES,
+  getNeisUrlByOfficeCode,
+  GoogleSheetsAuthError,
+  saveGoogleAccessToken,
+  getGoogleAccessToken,
+  clearGoogleAccessToken,
+  getSavedSpreadsheetId,
+  getSpreadsheetUrl,
+  findOrCreateAttendanceSheet,
+  saveAllToGoogleSheet,
+  loadAllFromGoogleSheet,
+} from './lib/googleSheets';
 export { syncAttendanceWithNeis };
-import { auth, db, googleProvider } from './lib/firebase';
+import { auth, googleProvider } from './lib/firebase';
 import { 
   onAuthStateChanged, 
   signInWithPopup, 
   signInWithRedirect,
   getRedirectResult,
   signOut, 
+  GoogleAuthProvider,
   User as FirebaseUser 
 } from 'firebase/auth';
-import { 
-  doc, 
-  setDoc, 
-  getDoc, 
-  collection, 
-  onSnapshot, 
-  writeBatch,
-  query,
-  where,
-  serverTimestamp,
-  deleteDoc,
-  getDocs
-} from 'firebase/firestore';
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
-}
-
-enum OperationType {
-  CREATE = 'create',
-  UPDATE = 'update',
-  DELETE = 'delete',
-  LIST = 'list',
-  GET = 'get',
-  WRITE = 'write',
-}
-
-interface FirestoreErrorInfo {
-  error: string;
-  operationType: OperationType | string;
-  path: string | null;
-  authInfo: {
-    userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
-  }
-}
-
-function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo: auth.currentUser?.providerData?.map(provider => ({
-        providerId: provider.providerId,
-        email: provider.email,
-      })) || []
-    },
-    operationType,
-    path
-  };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
 }
 
 interface ClassInfoModalProps {
   isOpen: boolean;
   onClose: () => void;
   classInfo: { grade: number; classNumber: number };
-  onSave: (grade: number, classNumber: number) => void;
+  neisOfficeCode: string;
+  onSave: (grade: number, classNumber: number, officeCode: string) => void;
 }
 
-function ClassInfoModal({ isOpen, onClose, classInfo, onSave }: ClassInfoModalProps) {
+function ClassInfoModal({ isOpen, onClose, classInfo, neisOfficeCode, onSave }: ClassInfoModalProps) {
   const [tempGrade, setTempGrade] = useState(classInfo.grade);
   const [tempClass, setTempClass] = useState(classInfo.classNumber);
+  const [tempOffice, setTempOffice] = useState(neisOfficeCode);
 
   // Synchronize internal state with props when modal opens
   useEffect(() => {
     if (isOpen) {
       setTempGrade(classInfo.grade);
       setTempClass(classInfo.classNumber);
+      setTempOffice(neisOfficeCode);
     }
-  }, [isOpen, classInfo]);
+  }, [isOpen, classInfo, neisOfficeCode]);
 
   if (!isOpen) return null;
 
@@ -236,6 +194,22 @@ function ClassInfoModal({ isOpen, onClose, classInfo, onSave }: ClassInfoModalPr
               </div>
             </div>
           </div>
+
+          <div className="space-y-2">
+            <label className="text-xs font-black text-slate-400 uppercase tracking-widest px-1">소속 시도교육청 (나이스 자동 열기용)</label>
+            <select
+              value={tempOffice}
+              onChange={(e) => setTempOffice(e.target.value)}
+              className="w-full h-12 px-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-2 focus:ring-indigo-500 focus:outline-none font-bold text-slate-700 text-sm transition-all"
+            >
+              <option value="">전국 나이스 포털 (직접 선택)</option>
+              {NEIS_OFFICES.map((office) => (
+                <option key={office.code} value={office.code}>
+                  {office.name}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
         <div className="p-6 bg-slate-100/50 border-t border-slate-100 flex gap-3">
@@ -246,7 +220,7 @@ function ClassInfoModal({ isOpen, onClose, classInfo, onSave }: ClassInfoModalPr
             취소
           </button>
           <button 
-            onClick={() => onSave(tempGrade, tempClass)}
+            onClick={() => onSave(tempGrade, tempClass, tempOffice)}
             className="flex-[1.5] py-3.5 bg-indigo-600 text-white rounded-2xl font-black text-sm shadow-xl shadow-indigo-100 hover:bg-indigo-700 transition-all flex items-center justify-center gap-2"
           >
             <Save size={18} />
@@ -274,7 +248,41 @@ export default function App() {
     }
     return STUDENTS;
   });
-  const [classInfo, setClassInfo] = useState({ grade: 3, classNumber: 2 });
+  const [classInfo, setClassInfo] = useState<{ grade: number; classNumber: number }>(() => {
+    try {
+      const saved = localStorage.getItem('attendance_class_info_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (typeof parsed?.grade === 'number' && typeof parsed?.classNumber === 'number') {
+          return { grade: parsed.grade, classNumber: parsed.classNumber };
+        }
+      }
+    } catch (_) {}
+    return { grade: 1, classNumber: 1 };
+  });
+  const [neisOfficeCode, setNeisOfficeCode] = useState<string>(() => {
+    try {
+      return localStorage.getItem('attendance_neis_office_v1') || '';
+    } catch (_) {
+      return '';
+    }
+  });
+  const [googleAccessToken, setGoogleAccessToken] = useState<string | null>(() => getGoogleAccessToken());
+  const [spreadsheetId, setSpreadsheetId] = useState<string | null>(null);
+  const [spreadsheetTitle, setSpreadsheetTitle] = useState<string>('');
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const isSheetLoadedRef = React.useRef<boolean>(false);
+  const autoSaveTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const [isOnboardingOpen, setIsOnboardingOpen] = useState<boolean>(() => {
+    try {
+      return !localStorage.getItem('attendance_onboarding_done_v1');
+    } catch (_) {
+      return false;
+    }
+  });
+  const [onboardingStep, setOnboardingStep] = useState<1 | 2 | 3>(1);
+  const [onboardingBulkNames, setOnboardingBulkNames] = useState<string>('');
   const [isStudentManagementOpen, setIsStudentManagementOpen] = useState(false);
   const [isClassInfoModalOpen, setIsClassInfoModalOpen] = useState(false);
   const [isNeisModalOpen, setIsNeisModalOpen] = useState(false);
@@ -490,138 +498,38 @@ export default function App() {
     
     const timer = setInterval(checkOfflineReady, 3000);
 
-    // Firebase Auth Listener
+    // Firebase Auth Listener (인증 전용 - 학생 데이터는 교사 본인의 구글 시트에만 저장)
     const unsubscribeAuth = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
       setIsAuthLoading(false);
-      
+
       if (firebaseUser) {
-        // Fetch custom students list if exists
-        const settingsRef = doc(db, 'users', firebaseUser.uid, 'settings', 'students');
-        getDoc(settingsRef).then(docSnap => {
-          if (docSnap.exists() && Array.isArray(docSnap.data().list) && docSnap.data().list.length > 0) {
-            const rawList = docSnap.data().list as Student[];
-            let decryptedList = decryptStudentList(rawList, firebaseUser.uid);
+        const cachedSid = getSavedSpreadsheetId(firebaseUser.email);
+        if (cachedSid) setSpreadsheetId(cachedSid);
 
-            // 평문 중복 항목이 삽입된 경우 자동 복구
-            let repaired = false;
-            if (rawList.length > 25) {
-              const encryptedNames = new Set(
-                rawList
-                  .filter(s => isEncryptedText(s.name))
-                  .map(s => decryptText(s.name, firebaseUser.uid))
-              );
-              const cleaned = rawList
-                .filter(s => isEncryptedText(s.name) || !encryptedNames.has(s.name))
-                .map((s, idx) => ({
-                  id: idx + 1,
-                  name: decryptText(s.name, firebaseUser.uid)
-                }));
-              if (cleaned.length < rawList.length && cleaned.length >= 20) {
-                decryptedList = cleaned;
-                repaired = true;
-              }
-            }
-
-            setStudents(decryptedList);
-            if (repaired || !isStudentListEncrypted(rawList)) {
-              setDoc(settingsRef, {
-                list: encryptStudentList(decryptedList, firebaseUser.uid),
-                updatedAt: serverTimestamp()
-              }, { merge: true }).catch(() => {});
-            }
-          } else {
-            setStudents(STUDENTS);
-            setDoc(settingsRef, {
-              list: encryptStudentList(STUDENTS, firebaseUser.uid),
-              updatedAt: serverTimestamp()
-            }, { merge: true }).catch(() => {});
-          }
-        }).catch(err => {
-          handleFirestoreError(err, OperationType.GET, `users/${firebaseUser.uid}/settings/students`);
-          setStudents(STUDENTS);
-        });
-
-        // Fetch class info if exists
-        const classInfoRef = doc(db, 'users', firebaseUser.uid, 'settings', 'classInfo');
-        getDoc(classInfoRef).then(docSnap => {
-          if (docSnap.exists()) {
-            setClassInfo(docSnap.data() as { grade: number; classNumber: number });
-          }
-        }).catch(err => {
-          handleFirestoreError(err, OperationType.GET, `users/${firebaseUser.uid}/settings/classInfo`);
-        });
-
-        // Fetch student memos if exists
-        const memosRef = doc(db, 'users', firebaseUser.uid, 'settings', 'studentMemos');
-        getDoc(memosRef).then(docSnap => {
-          if (docSnap.exists() && docSnap.data().memos && typeof docSnap.data().memos === 'object') {
-            const rawMemos = docSnap.data().memos as Record<string, string>;
-            const decrypted: Record<number, string> = {};
-            Object.entries(rawMemos).forEach(([k, v]) => {
-              const num = Number(k);
-              if (!isNaN(num) && typeof v === 'string' && v.trim()) {
-                const txt = decryptText(v, firebaseUser.uid).trim();
-                if (txt) decrypted[num] = txt;
-              }
-            });
-            setStudentMemos(decrypted);
-          }
-        }).catch(err => {
-          handleFirestoreError(err, OperationType.GET, `users/${firebaseUser.uid}/settings/studentMemos`);
-        });
-
-        // Fetch custom memo quick presets if exists
-        const presetsRef = doc(db, 'users', firebaseUser.uid, 'settings', 'memoPresets');
-        getDoc(presetsRef).then(docSnap => {
-          if (docSnap.exists() && Array.isArray(docSnap.data().list)) {
-            const loaded = (docSnap.data().list as any[]).filter(s => typeof s === 'string' && s.trim());
-            setMemoQuickPresets(loaded);
-            try {
-              localStorage.setItem('attendance_memo_presets_v1', JSON.stringify(loaded));
-            } catch (e) {}
-          }
-        }).catch(() => {});
-
-        // Fetch holiday & NEIS school schedule settings if exists
-        const holidayRef = doc(db, 'users', firebaseUser.uid, 'settings', 'holidaySettings');
-        getDoc(holidayRef).then(docSnap => {
-          if (docSnap.exists()) {
-            const d = docSnap.data();
-            const loaded: HolidaySettings = {
-              neisSchool: d.neisSchool || null,
-              neisApiKey: typeof d.neisApiKey === 'string' ? decryptText(d.neisApiKey, firebaseUser.uid) : '',
-              neisHolidays: d.neisHolidays || {},
-              customHolidays: d.customHolidays || {},
-              removedHolidays: Array.isArray(d.removedHolidays) ? d.removedHolidays : [],
-            };
-            setHolidaySettings(loaded);
-          }
-        }).catch(() => {});
-
-        if (firebaseUser.emailVerified === false && firebaseUser.providerData[0]?.providerId === 'google.com') {
-          toast.warning('이메일 인증이 필요합니다.', {
-             description: '일부 기능이 제한될 수 있습니다.'
-          });
+        const existingToken = getGoogleAccessToken(firebaseUser.email);
+        if (existingToken) {
+          setGoogleAccessToken(existingToken);
+          connectAndLoadGoogleSheet(existingToken, firebaseUser.email, true);
         }
-        
-        // Update User Profile
-        const userRef = doc(db, 'users', firebaseUser.uid);
-        setDoc(userRef, {
-          email: firebaseUser.email,
-          name: firebaseUser.displayName,
-          photoURL: firebaseUser.photoURL,
-          lastLogin: serverTimestamp()
-        }, { merge: true }).catch(error => {
-          handleFirestoreError(error, OperationType.WRITE, `users/${firebaseUser.uid}`);
-        });
+      } else {
+        setGoogleAccessToken(null);
+        setSpreadsheetId(null);
+        isSheetLoadedRef.current = false;
       }
     });
 
     // Check if coming back from redirect login
     getRedirectResult(auth).then((result) => {
       if (result?.user) {
-        toast.success('로그인되었습니다.');
+        const credential = GoogleAuthProvider.credentialFromResult(result);
+        const token = credential?.accessToken || null;
+        if (token) {
+          saveGoogleAccessToken(token, result.user.email);
+          setGoogleAccessToken(token);
+          connectAndLoadGoogleSheet(token, result.user.email, true);
+        }
+        toast.success('구글 계정으로 로그인되었습니다.');
       }
     }).catch((error) => {
       console.error('Redirect login error:', error);
@@ -638,70 +546,145 @@ export default function App() {
     };
   }, []);
 
-  // Sync with Firestore when logged in
-  useEffect(() => {
-    if (!user) return;
-
+  // 교사 개인 구글 시트 연결 및 초기 데이터 불러오기
+  const connectAndLoadGoogleSheet = async (
+    token: string,
+    email?: string | null,
+    loadFromSheet: boolean = true
+  ) => {
     setIsSyncing(true);
-    const recordsRef = collection(db, 'users', user.uid, 'records');
-    
-    // Listen to changes in Firestore
-    const unsubscribe = onSnapshot(recordsRef, (snapshot) => {
-      const firestoreRecords: AttendanceData = {};
-      const unencryptedDocs: Array<{ id: string; note: string }> = [];
-      snapshot.forEach((docSnap) => {
-        const data = docSnap.data();
-        const rawNote = data.note;
-        if (rawNote && typeof rawNote === 'string' && !isEncryptedText(rawNote)) {
-          unencryptedDocs.push({ id: docSnap.id, note: rawNote });
-        }
-        firestoreRecords[docSnap.id] = {
-          status: data.status,
-          period: data.period,
-          note: rawNote ? decryptText(rawNote, user.uid) : rawNote
-        };
-      });
+    try {
+      const sheetInfo = await findOrCreateAttendanceSheet(token, classInfo, email);
+      setSpreadsheetId(sheetInfo.spreadsheetId);
+      setSpreadsheetTitle(sheetInfo.title);
 
-      if (unencryptedDocs.length > 0) {
-        const batch = writeBatch(db);
-        unencryptedDocs.slice(0, 400).forEach(({ id, note }) => {
-          const ref = doc(db, 'users', user.uid, 'records', id);
-          batch.update(ref, { note: encryptText(note, user.uid) });
+      if (sheetInfo.created) {
+        // 새 시트가 방금 생성됨 -> 현재 로컬 데이터를 시트에 초기 저장
+        await saveAllToGoogleSheet(token, sheetInfo.spreadsheetId, {
+          records,
+          students,
+          studentMemos,
+          classInfo,
+          fieldTripLimit,
+          memoQuickPresets,
+          holidaySettings,
+          neisOfficeCode,
         });
-        batch.commit().catch(() => {});
+        isSheetLoadedRef.current = true;
+        setLastSyncedAt(format(new Date(), 'HH:mm:ss'));
+        toast.success('내 구글 드라이브에 출결 시트가 자동 생성되었습니다!', {
+          description: `"${sheetInfo.title}" 파일에 안전하게 저장됩니다.`,
+        });
+      } else if (loadFromSheet) {
+        const loaded = await loadAllFromGoogleSheet(token, sheetInfo.spreadsheetId);
+        if (!loaded.isEmpty) {
+          setRecords(loaded.records);
+          if (loaded.students && loaded.students.length > 0) setStudents(loaded.students);
+          setStudentMemos(loaded.studentMemos);
+          if (loaded.classInfo) setClassInfo(loaded.classInfo);
+          if (loaded.fieldTripLimit) setFieldTripLimit(loaded.fieldTripLimit);
+          if (loaded.memoQuickPresets) setMemoQuickPresets(loaded.memoQuickPresets);
+          if (loaded.holidaySettings) setHolidaySettings(loaded.holidaySettings);
+          if (loaded.neisOfficeCode !== null) setNeisOfficeCode(loaded.neisOfficeCode);
+          setLastSyncedAt(format(new Date(), 'HH:mm:ss'));
+          toast.success('내 구글 시트에서 데이터를 불러왔습니다.', {
+            description: `출결 기록 ${Object.keys(loaded.records).length}건 연동 완료`,
+          });
+        } else if (Object.keys(records).length > 0) {
+          await saveAllToGoogleSheet(token, sheetInfo.spreadsheetId, {
+            records,
+            students,
+            studentMemos,
+            classInfo,
+            fieldTripLimit,
+            memoQuickPresets,
+            holidaySettings,
+            neisOfficeCode,
+          });
+          setLastSyncedAt(format(new Date(), 'HH:mm:ss'));
+        }
+        isSheetLoadedRef.current = true;
+      } else {
+        isSheetLoadedRef.current = true;
       }
-
-      // 서버 데이터를 최우선으로 합니다.
-      // 한 기기에서 삭제하면 다른 기기에서도 사라지도록 하기 위해
-      // 로컬 데이터를 서버 데이터로 완전히 교체합니다.
-      setRecords(firestoreRecords);
+      return sheetInfo.spreadsheetId;
+    } catch (error: any) {
+      console.error('Google Sheets connect error:', error);
+      if (error instanceof GoogleSheetsAuthError) {
+        setGoogleAccessToken(null);
+      }
+      toast.error('구글 시트 연결 중 오류가 발생했습니다.', {
+        description: error?.message || '잠시 후 다시 시도해주세요.',
+      });
+      return null;
+    } finally {
       setIsSyncing(false);
-    }, (error) => {
-      handleFirestoreError(error, OperationType.GET, `users/${user.uid}/records`);
-      setIsSyncing(false);
-    });
+    }
+  };
 
-    return () => unsubscribe();
-  }, [user]);
+  // 데이터 변경 시 교사 개인 구글 시트 자동 저장 (2.5초 디바운스)
+  useEffect(() => {
+    if (!user || !googleAccessToken || !spreadsheetId || !isSheetLoadedRef.current) return;
+
+    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    autoSaveTimerRef.current = setTimeout(async () => {
+      const validToken = getGoogleAccessToken(user.email);
+      if (!validToken) {
+        setGoogleAccessToken(null);
+        return;
+      }
+      try {
+        setIsSyncing(true);
+        await saveAllToGoogleSheet(validToken, spreadsheetId, {
+          records,
+          students,
+          studentMemos,
+          classInfo,
+          fieldTripLimit,
+          memoQuickPresets,
+          holidaySettings,
+          neisOfficeCode,
+        });
+        setLastSyncedAt(format(new Date(), 'HH:mm:ss'));
+      } catch (err) {
+        if (err instanceof GoogleSheetsAuthError) {
+          setGoogleAccessToken(null);
+        } else {
+          console.error('Auto-save to Google Sheet failed:', err);
+        }
+      } finally {
+        setIsSyncing(false);
+      }
+    }, 2500);
+
+    return () => {
+      if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    };
+  }, [records, students, studentMemos, classInfo, fieldTripLimit, memoQuickPresets, holidaySettings, neisOfficeCode, user, googleAccessToken, spreadsheetId]);
 
   const handleLogin = async () => {
     try {
-      // First try popup
-      await signInWithPopup(auth, googleProvider);
-      toast.success('로그인되었습니다.');
+      const result = await signInWithPopup(auth, googleProvider);
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      const token = credential?.accessToken || null;
+      if (token) {
+        saveGoogleAccessToken(token, result.user.email);
+        setGoogleAccessToken(token);
+        await connectAndLoadGoogleSheet(token, result.user.email, true);
+      } else {
+        toast.success('로그인되었습니다. 구글 시트 권한을 확인해주세요.');
+      }
     } catch (error: any) {
       console.error('Popup login error:', error);
-      
-      // If popup is blocked or fails due to third-party cookie issues, fallback to redirect
-      if (error.code === 'auth/popup-blocked' || error.code === 'auth/popup-closed-by-user' || error.code === 'auth/internal-error') {
-        toast.info('팝업이 차단되었거나 오류가 발생했습니다. 페이지 이동 방식으로 로그인을 시도합니다.', { duration: 3000 });
+      if (error.code === 'auth/popup-blocked' || error.code === 'auth/internal-error') {
+        toast.info('팝업이 차단되었습니다. 페이지 이동 방식으로 로그인을 시도합니다.', { duration: 3000 });
         try {
           await signInWithRedirect(auth, googleProvider);
         } catch (redirectError) {
           console.error('Redirect login error:', redirectError);
-          toast.error('로그인에 실패했습니다. 브라우저의 서드파티 쿠키 차단 설정을 확인해주세요.');
+          toast.error('로그인에 실패했습니다. 브라우저 팝업/쿠키 설정을 확인해주세요.');
         }
-      } else {
+      } else if (error.code !== 'auth/popup-closed-by-user') {
         toast.error('로그인에 실패했습니다.');
       }
     }
@@ -710,6 +693,12 @@ export default function App() {
   const handleLogout = async () => {
     try {
       await signOut(auth);
+      clearGoogleAccessToken();
+      setGoogleAccessToken(null);
+      setSpreadsheetId(null);
+      setSpreadsheetTitle('');
+      setLastSyncedAt(null);
+      isSheetLoadedRef.current = false;
       setRecords({});
       setStudents(STUDENTS);
       setStudentMemos({});
@@ -724,109 +713,84 @@ export default function App() {
     }
   };
 
-  const handleSyncToCloud = async (targetRecords?: AttendanceData, removeMissing: boolean = false) => {
-    if (!user) {
-      toast.error('로그인이 필요합니다.');
+  const ensureGoogleAccessToken = async (): Promise<{ token: string; email?: string | null } | null> => {
+    const existing = getGoogleAccessToken(user?.email);
+    if (existing) {
+      return { token: existing, email: user?.email };
+    }
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      const token = credential?.accessToken || null;
+      if (token) {
+        saveGoogleAccessToken(token, result.user.email);
+        setGoogleAccessToken(token);
+        return { token, email: result.user.email };
+      }
+      return null;
+    } catch (err: any) {
+      if (err?.code !== 'auth/popup-closed-by-user') {
+        toast.error('구글 시트 인증에 실패했습니다.');
+      }
+      return null;
+    }
+  };
+
+  const handleSyncToCloud = async (targetRecords?: AttendanceData, _removeMissing: boolean = false) => {
+    const authRes = await ensureGoogleAccessToken();
+    if (!authRes) {
+      toast.error('구글 시트에 저장하려면 구글 로그인이 필요합니다.');
       return;
     }
-    
+
     setIsSyncing(true);
-    const notification = toast.loading('Cloud와 동기화 중입니다...');
-    
+    const notification = toast.loading('내 구글 시트에 저장 중입니다...');
+
     try {
+      let sid = spreadsheetId;
+      if (!sid) {
+        const sheetInfo = await findOrCreateAttendanceSheet(authRes.token, classInfo, authRes.email);
+        sid = sheetInfo.spreadsheetId;
+        setSpreadsheetId(sid);
+        setSpreadsheetTitle(sheetInfo.title);
+      }
+
       const sourceRecords = targetRecords ?? records;
-      const recordsEntries = Object.entries(sourceRecords);
-      if (recordsEntries.length === 0 && !removeMissing) {
-        toast.dismiss(notification);
-        toast.info('동기화할 데이터가 없습니다.');
-        setIsSyncing(false);
-        return;
-      }
-
-      // JSON 불러오기 시 삭제된 항목(출석으로 돌아간 건)도 Cloud에서 제거
-      const keysToDelete: string[] = [];
-      if (removeMissing) {
-        const nextKeySet = new Set(Object.keys(sourceRecords));
-        Object.keys(records).forEach((oldKey) => {
-          if (!nextKeySet.has(oldKey)) {
-            keysToDelete.push(oldKey);
-          }
-        });
-      }
-      
-      const chunkSize = 400;
-      let processedCount = 0;
-      
-      for (let i = 0; i < recordsEntries.length; i += chunkSize) {
-        const chunk = recordsEntries.slice(i, i + chunkSize);
-        const batch = writeBatch(db);
-        
-        chunk.forEach(([key, recordValue]) => {
-          const record = recordValue as AttendanceRecordValue;
-          const docRef = doc(db, 'users', user.uid, 'records', key);
-          
-          const cleanRecord: any = {
-            status: record.status,
-            userId: user.uid,
-            updatedAt: serverTimestamp()
-          };
-          if (record.period !== undefined && record.period !== null && record.period !== '') cleanRecord.period = record.period;
-          if (record.note !== undefined && record.note !== null && record.note !== '') cleanRecord.note = encryptText(record.note, user.uid);
-          
-          batch.set(docRef, cleanRecord);
-        });
-        
-        await batch.commit();
-        processedCount += chunk.length;
-      }
-
-      for (let i = 0; i < keysToDelete.length; i += chunkSize) {
-        const chunk = keysToDelete.slice(i, i + chunkSize);
-        const batch = writeBatch(db);
-        chunk.forEach((key) => {
-          const docRef = doc(db, 'users', user.uid, 'records', key);
-          batch.delete(docRef);
-        });
-        await batch.commit();
-      }
-      
-      toast.dismiss(notification);
-      toast.success('동기화 성공', {
-        description: `${processedCount}개의 기록이 Cloud에 반영되었습니다.${keysToDelete.length > 0 ? ` (삭제 ${keysToDelete.length}건 포함)` : ''}`
+      const res = await saveAllToGoogleSheet(authRes.token, sid, {
+        records: sourceRecords,
+        students,
+        studentMemos,
+        classInfo,
+        fieldTripLimit,
+        memoQuickPresets,
+        holidaySettings,
+        neisOfficeCode,
       });
-    } catch (error) {
+
+      isSheetLoadedRef.current = true;
+      setLastSyncedAt(format(new Date(), 'HH:mm:ss'));
       toast.dismiss(notification);
-      console.error('Sync error details:', error);
-      toast.error('동기화 실패', {
-        description: '서버 연결 상태를 확인하거나 잠시 후 다시 시도해주세요.'
+      toast.success('내 구글 시트에 저장 완료!', {
+        description: `출결 ${res.recordCount}건 · 학생 ${res.studentCount}명이 본인 구글 시트에 반영되었습니다.`,
+      });
+    } catch (error: any) {
+      toast.dismiss(notification);
+      console.error('Google Sheets sync error:', error);
+      if (error instanceof GoogleSheetsAuthError) {
+        setGoogleAccessToken(null);
+      }
+      toast.error('구글 시트 저장 실패', {
+        description: error?.message || '구글 계정 연결 상태를 확인한 뒤 다시 시도해주세요.',
       });
     } finally {
       setIsSyncing(false);
     }
   };
 
-  const updateRecordInFirestore = async (dateKey: string, record: AttendanceRecordValue | null) => {
-    if (!user) return;
-    
-    const docRef = doc(db, 'users', user.uid, 'records', dateKey);
-    try {
-      if (record === null) {
-        await deleteDoc(docRef);
-      } else {
-        const cleanRecord: any = {
-          status: record.status,
-          userId: user.uid,
-          updatedAt: serverTimestamp()
-        };
-        if (record.period !== undefined && record.period !== null) cleanRecord.period = record.period;
-        if (record.note !== undefined && record.note !== null) cleanRecord.note = record.note ? encryptText(record.note, user.uid) : record.note;
-
-        await setDoc(docRef, cleanRecord);
-      }
-    } catch (error) {
-      console.error('Firestore update error:', error);
-      toast.error('데이터를 서버에 저장하지 못했습니다.');
-    }
+  const handleLoadFromGoogleSheet = async () => {
+    const authRes = await ensureGoogleAccessToken();
+    if (!authRes) return;
+    await connectAndLoadGoogleSheet(authRes.token, authRes.email, true);
   };
 
   const handleInstallClick = async () => {
@@ -890,47 +854,38 @@ export default function App() {
       console.error('Failed to save students locally:', e);
     }
 
-    if (!user) {
-      toast.success('학생 명단이 기기에 암호화 저장되었습니다. (로그인 시 Cloud에도 동기화됩니다)');
-      setIsStudentManagementOpen(false);
-      return;
-    }
-
-    const notification = toast.loading('학생 명단을 암호화하여 저장하는 중...');
-    try {
-      const studentsRef = doc(db, 'users', user.uid, 'settings', 'students');
-      await setDoc(studentsRef, { list: encryptStudentList(students, user.uid), updatedAt: serverTimestamp() });
-      toast.dismiss(notification);
-      toast.success('학생 명단이 Cloud에 암호화 저장되었습니다.');
-      setIsStudentManagementOpen(false);
-    } catch (error) {
-      toast.dismiss(notification);
-      console.error("Error saving students:", error);
-      toast.error('학생 명단 저장에 실패했습니다.');
-    }
+    toast.success(
+      googleAccessToken && spreadsheetId
+        ? '학생 명단이 저장되었습니다. (내 구글 시트에 자동 반영됩니다)'
+        : '학생 명단이 기기에 암호화 저장되었습니다. (구글 시트 연동 시 시트에도 저장됩니다)'
+    );
+    setIsStudentManagementOpen(false);
   };
 
-  const handleSaveClassInfo = async (newGrade: number, newClass: number) => {
-    if (!user) {
-      setClassInfo({ grade: newGrade, classNumber: newClass });
-      setIsClassInfoModalOpen(false);
-      return;
-    }
-
-    const notification = toast.loading('학급 정보를 저장하는 중...');
+  const handleSaveClassInfo = async (newGrade: number, newClass: number, newOfficeCode: string) => {
+    const nextClassInfo = { grade: newGrade, classNumber: newClass };
+    setClassInfo(nextClassInfo);
+    setNeisOfficeCode(newOfficeCode);
     try {
-      const classRef = doc(db, 'users', user.uid, 'settings', 'classInfo');
-      await setDoc(classRef, { grade: newGrade, classNumber: newClass, updatedAt: serverTimestamp() });
-      setClassInfo({ grade: newGrade, classNumber: newClass });
-      toast.dismiss(notification);
-      toast.success('학급 정보가 저장되었습니다.');
-      setIsClassInfoModalOpen(false);
-    } catch (error) {
-      toast.dismiss(notification);
-      console.error("Error saving class info:", error);
-      toast.error('학급 정보 저장에 실패했습니다.');
-    }
+      localStorage.setItem('attendance_class_info_v1', JSON.stringify(nextClassInfo));
+      localStorage.setItem('attendance_neis_office_v1', newOfficeCode);
+    } catch (_) {}
+    toast.success('학급 및 교육청 정보가 저장되었습니다.');
+    setIsClassInfoModalOpen(false);
   };
+
+  // Persist classInfo & neisOfficeCode to localStorage whenever they change
+  useEffect(() => {
+    try {
+      localStorage.setItem('attendance_class_info_v1', JSON.stringify(classInfo));
+    } catch (_) {}
+  }, [classInfo]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('attendance_neis_office_v1', neisOfficeCode);
+    } catch (_) {}
+  }, [neisOfficeCode]);
 
   // Persist students to localStorage whenever it changes (encrypted)
   useEffect(() => {
@@ -977,7 +932,7 @@ export default function App() {
     }
   }, [studentMemos]);
 
-  // 학생 개별 메모 저장/삭제 (Cloud 암호화 동기화 포함)
+  // 학생 개별 메모 저장/삭제 (로컬 암호화 + 내 구글 시트 자동 동기화)
   const saveStudentMemo = async (studentId: number, text: string) => {
     const trimmed = text.trim();
     const nextMemos: Record<number, string> = { ...studentMemos };
@@ -988,21 +943,6 @@ export default function App() {
     }
     setStudentMemos(nextMemos);
 
-    if (user) {
-      try {
-        const encryptedMemos: Record<string, string> = {};
-        Object.entries(nextMemos).forEach(([k, v]) => {
-          if (v && v.trim()) {
-            encryptedMemos[k] = encryptText(v.trim(), user.uid);
-          }
-        });
-        const memosRef = doc(db, 'users', user.uid, 'settings', 'studentMemos');
-        await setDoc(memosRef, { memos: encryptedMemos, updatedAt: serverTimestamp() });
-      } catch (e) {
-        console.error('Failed to sync student memos to cloud:', e);
-      }
-    }
-
     const sName = students.find(s => s.id === studentId)?.name || `${studentId}번`;
     if (trimmed) {
       toast.success(`${sName} 메모가 저장되었습니다.`);
@@ -1011,21 +951,13 @@ export default function App() {
     }
   };
 
-  // 빠른 문구 목록 저장 (로컬 + Cloud 동기화)
+  // 빠른 문구 목록 저장 (로컬 + 내 구글 시트 자동 동기화)
   const saveMemoQuickPresets = async (nextList: string[]) => {
     const cleaned = nextList.map(s => s.trim()).filter(Boolean);
     setMemoQuickPresets(cleaned);
     try {
       localStorage.setItem('attendance_memo_presets_v1', JSON.stringify(cleaned));
     } catch (e) {}
-    if (user) {
-      try {
-        const presetsRef = doc(db, 'users', user.uid, 'settings', 'memoPresets');
-        await setDoc(presetsRef, { list: cleaned, updatedAt: serverTimestamp() });
-      } catch (e) {
-        console.error('Failed to sync memo presets to cloud:', e);
-      }
-    }
   };
 
   // 연도별 온라인 한국 공휴일 자동 불러오기 (매년 자동 갱신)
@@ -1040,30 +972,18 @@ export default function App() {
     return () => { cancelled = true; };
   }, [activeYear]);
 
-  // 휴일 설정 저장 (로컬 + Cloud 동기화)
+  // 휴일 설정 저장 (로컬 + 내 구글 시트 자동 동기화)
   const saveHolidaySettings = async (next: HolidaySettings) => {
     setHolidaySettings(next);
+    if (next.neisSchool?.officeCode && !neisOfficeCode) {
+      setNeisOfficeCode(next.neisSchool.officeCode);
+    }
     try {
       localStorage.setItem('attendance_holiday_settings_v1', JSON.stringify({
         ...next,
         neisApiKey: next.neisApiKey ? encryptText(next.neisApiKey) : '',
       }));
     } catch (_) {}
-    if (user) {
-      try {
-        const holidayRef = doc(db, 'users', user.uid, 'settings', 'holidaySettings');
-        await setDoc(holidayRef, {
-          neisSchool: next.neisSchool || null,
-          neisApiKey: next.neisApiKey ? encryptText(next.neisApiKey, user.uid) : '',
-          neisHolidays: next.neisHolidays || {},
-          customHolidays: next.customHolidays || {},
-          removedHolidays: next.removedHolidays || [],
-          updatedAt: serverTimestamp(),
-        });
-      } catch (e) {
-        console.error('Failed to sync holiday settings:', e);
-      }
-    }
   };
 
   // 통합 휴일 판별 헬퍼 (수동 해제 > 수동 추가 > 나이스 학사일정 > 온라인 API 공휴일 > 내장 공휴일)
@@ -1434,7 +1354,8 @@ export default function App() {
     syncAttendanceWithNeis(items, {
       grade: classInfo.grade,
       classNum: classInfo.classNumber,
-      date: dateStr
+      date: dateStr,
+      neisUrl: getNeisUrlByOfficeCode(neisOfficeCode)
     });
 
     // 1.5초 이내에 ACK 응답 없으면 경고 안내
@@ -1544,7 +1465,8 @@ export default function App() {
       classNum: classInfo.classNumber,
       date: selectedDateStr,
       mode: 'monthly',
-      month: currentMonth
+      month: currentMonth,
+      neisUrl: getNeisUrlByOfficeCode(neisOfficeCode)
     });
 
     // 1.5초 이내에 ACK 응답 없으면 경고 안내
@@ -1561,36 +1483,6 @@ export default function App() {
         });
       }
     }, 1500);
-  };
-
-  // 10명 출결 샘플 데이터 (2026-10-14 및 현재 선택일 포함) 원클릭 불러오기
-  const handleLoadSampleAug18 = () => {
-    const datesToSet = [
-      format(currentDate, 'yyyy-MM-dd'),
-      format(neisDate, 'yyyy-MM-dd'),
-      '2026-10-14',
-      '2026-08-18'
-    ];
-    setRecords(prev => {
-      const next = { ...prev };
-      datesToSet.forEach(dStr => {
-        // 결석 7명
-        next[`1-${dStr}`] = { status: 'excused_absence', note: '가정학습' };
-        next[`3-${dStr}`] = { status: 'excused_absence', note: '가정학습' };
-        next[`6-${dStr}`] = { status: 'unexcused_absence', note: '무단' };
-        next[`9-${dStr}`] = { status: 'disease_absence', note: '감기' };
-        next[`18-${dStr}`] = { status: 'excused_absence', note: '체험학습' };
-        next[`21-${dStr}`] = { status: 'unexcused_absence', note: '개인사정' };
-        next[`24-${dStr}`] = { status: 'disease_absence', note: '두통' };
-        // 지각 1명
-        next[`12-${dStr}`] = { status: 'unexcused_tardy', period: 1, note: '늦잠' };
-        // 조퇴 2명
-        next[`7-${dStr}`] = { status: 'disease_early', period: 5, note: '병원진료' };
-        next[`17-${dStr}`] = { status: 'disease_early', period: 2, note: '복통' };
-      });
-      return next;
-    });
-    toast.success('샘플 10명 출결 데이터를 불러왔습니다.');
   };
 
   const getNeisCopyText = (items: NeisAttendanceItem[]): string => {
@@ -1686,14 +1578,13 @@ export default function App() {
   };
 
   const handleSave = async () => {
-    localStorage.setItem('attendance_records_v3', JSON.stringify(records));
-    if (user) {
+    try {
+      localStorage.setItem('attendance_records_v3', JSON.stringify(encryptAttendanceData(records)));
+    } catch (_) {}
+    if (user || googleAccessToken) {
       await handleSyncToCloud();
     } else {
-      toast.success('출결 상황이 로컬에 저장되었습니다.', {
-        description: `${format(new Date(), 'HH:mm:ss')}에 저장됨. (로그인 시 Cloud에 저장됩니다.)`,
-        position: 'top-center',
-      });
+      await handleSyncToCloud();
     }
   };
 
@@ -1708,7 +1599,6 @@ export default function App() {
         delete newRecords[dateKey];
         return newRecords;
       });
-      if (user) updateRecordInFirestore(dateKey, null);
       toast.success('출결 기록이 초기화되었습니다.');
       return;
     }
@@ -1743,7 +1633,6 @@ export default function App() {
         delete newRecords[dateKey];
         return newRecords;
       });
-      if (user) updateRecordInFirestore(dateKey, null);
       setSelectingStatus(null);
       toast.success('출결 기록이 초기화되었습니다.');
     } else if (status.includes('tardy') || status.includes('early') || status.includes('result')) {
@@ -1775,7 +1664,6 @@ export default function App() {
         ...prev,
         [dateKey]: record
       }));
-      if (user) updateRecordInFirestore(dateKey, record);
       setSelectingStatus(null);
     }
   };
@@ -1794,7 +1682,6 @@ export default function App() {
       ...prev,
       [dateKey]: record
     }));
-    if (user) updateRecordInFirestore(dateKey, record);
     const studentName = students.find(s => s.id === studentId)?.name || `${studentId}번`;
     toast.success(`${studentName} 인정결석 (${trimmed}) 저장 완료`);
     setEditingExcusedReason(null);
@@ -1833,7 +1720,6 @@ export default function App() {
         ...prev,
         [dateKey]: record
       }));
-      if (user) updateRecordInFirestore(dateKey, record);
     } else {
       // For tardy/early, single selection as before
       const record = { status, period };
@@ -1841,7 +1727,6 @@ export default function App() {
         ...prev,
         [dateKey]: record
       }));
-      if (user) updateRecordInFirestore(dateKey, record);
       setEditingPeriod(null);
     }
   };
@@ -2072,41 +1957,58 @@ export default function App() {
               </button>
             )}
 
-            {/* Sync Status / Migration */}
+            {/* Google Sheets Sync Status */}
             {user && (
-              <button 
-                onClick={() => handleSyncToCloud()}
-                disabled={isSyncing}
-                title="클라우드와 수동 동기화"
-                className={cn(
-                  "flex items-center gap-2 px-3 py-1.5 rounded-full transition-all flex-shrink-0 group",
-                  isSyncing ? "bg-indigo-50" : "hover:bg-slate-100"
+              <div className="flex items-center gap-1 flex-shrink-0">
+                <button 
+                  onClick={() => handleSyncToCloud()}
+                  disabled={isSyncing}
+                  title={googleAccessToken && spreadsheetId ? `내 구글 시트와 동기화${lastSyncedAt ? ` (마지막 저장: ${lastSyncedAt})` : ''}` : '구글 시트 다시 연결 및 저장'}
+                  className={cn(
+                    "flex items-center gap-2 px-3 py-1.5 rounded-full transition-all flex-shrink-0 group cursor-pointer",
+                    isSyncing ? "bg-emerald-50" : "hover:bg-slate-100"
+                  )}
+                >
+                  {isSyncing ? (
+                    <RefreshCw size={14} className="text-emerald-600 animate-spin" />
+                  ) : googleAccessToken && spreadsheetId ? (
+                    <CheckCircle size={14} className="text-emerald-500 group-hover:text-emerald-600 transition-colors" />
+                  ) : (
+                    <AlertCircle size={14} className="text-amber-500" />
+                  )}
+                  <div className="flex flex-col items-start leading-tight">
+                    <span className={cn(
+                      "text-[9px] font-bold tracking-tight",
+                      isSyncing ? "text-emerald-600" : googleAccessToken && spreadsheetId ? "text-slate-500 group-hover:text-emerald-600" : "text-amber-600"
+                    )}>
+                      {isSyncing ? '시트 저장 중...' : googleAccessToken && spreadsheetId ? '시트 연동 중' : '시트 재연결'}
+                    </span>
+                    <span className="text-[8px] text-slate-400 hidden sm:inline-block">
+                      {lastSyncedAt ? `저장 ${lastSyncedAt}` : '내 구글 시트'}
+                    </span>
+                  </div>
+                </button>
+                {spreadsheetId && (
+                  <a
+                    href={getSpreadsheetUrl(spreadsheetId)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="내 구글 시트 새 탭으로 열기"
+                    className="p-1.5 rounded-full text-emerald-600 hover:bg-emerald-50 transition-colors"
+                  >
+                    <ExternalLink size={14} />
+                  </a>
                 )}
-              >
-                {isSyncing ? (
-                  <RefreshCw size={14} className="text-indigo-500 animate-spin" />
-                ) : (
-                  <CheckCircle size={14} className="text-emerald-500 group-hover:text-indigo-500 transition-colors" />
-                )}
-                <div className="flex flex-col items-start leading-tight">
-                  <span className={cn(
-                    "text-[9px] font-bold tracking-tight",
-                    isSyncing ? "text-indigo-600" : "text-slate-400 group-hover:text-indigo-600"
-                  )}>
-                    {isSyncing ? '동기화 중...' : '매칭 완료'}
-                  </span>
-                  <span className="text-[8px] text-slate-400 hidden sm:inline-block">Cloud 연동 중</span>
-                </div>
-              </button>
+              </div>
             )}
 
             {!user && Object.keys(records).length > 0 && !isAuthLoading && (
               <button 
                 onClick={handleLogin}
-                className="flex items-center gap-2 px-3 py-1.5 bg-indigo-50 border border-indigo-100 rounded-full text-[10px] sm:text-xs font-bold text-indigo-600 hover:bg-indigo-100 transition-all"
+                className="flex items-center gap-2 px-3 py-1.5 bg-emerald-50 border border-emerald-200 rounded-full text-[10px] sm:text-xs font-bold text-emerald-700 hover:bg-emerald-100 transition-all cursor-pointer"
               >
-                <RefreshCw size={12} />
-                데이터 보존을 위해 로그인하세요
+                <FileSpreadsheet size={12} />
+                내 구글 시트 연결하기
               </button>
             )}
 
@@ -2140,10 +2042,12 @@ export default function App() {
             </button>
             <button 
               onClick={handleSave}
-              className="flex-shrink-0 flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 bg-indigo-600 text-white rounded-full text-[10px] sm:text-sm font-black hover:bg-indigo-700 transition-all shadow-md shadow-indigo-100 cursor-pointer"
+              disabled={isSyncing}
+              className="flex-shrink-0 flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 bg-indigo-600 text-white rounded-full text-[10px] sm:text-sm font-black hover:bg-indigo-700 transition-all shadow-md shadow-indigo-100 cursor-pointer disabled:opacity-60"
+              title="내 구글 드라이브의 개인 구글 시트에 저장"
             >
-              <Cloud size={14} className="sm:w-4 sm:h-4" />
-              <span>클라우드 저장</span>
+              <FileSpreadsheet size={14} className="sm:w-4 sm:h-4" />
+              <span>구글 시트 저장</span>
             </button>
             {!isMobile && (
               <button 
@@ -3718,13 +3622,6 @@ export default function App() {
                     >
                       현재 캘린더 ({format(currentDate, 'M/d')})
                     </button>
-                    <button 
-                      onClick={handleLoadSampleAug18}
-                      className="px-2.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-xs font-black transition-colors whitespace-nowrap cursor-pointer flex items-center gap-1"
-                      title="샘플 10명 출결 데이터를 불러옵니다"
-                    >
-                      <span>8/18 10명 불러오기</span>
-                    </button>
                   </div>
                 </div>
 
@@ -3769,9 +3666,6 @@ export default function App() {
                     <div className="p-6 bg-slate-50 rounded-2xl border border-slate-200/60 text-center text-slate-500 text-xs">
                       <p className="font-bold text-slate-700 mb-1">선택한 날짜({neisDateStr})에 변동 학생이 없습니다.</p>
                       <p className="text-slate-400 text-[11px]">모든 학생이 정상 출석으로 기록되어 있습니다.</p>
-                      <p className="mt-2 text-indigo-600 font-semibold cursor-pointer" onClick={handleLoadSampleAug18}>
-                        👉 2026.08.18(화) 결석 7명, 지각 1명, 조퇴 2명 데이터 불러오기
-                      </p>
                     </div>
                   ) : (
                     <div className="space-y-1.5 max-h-52 overflow-y-auto custom-scrollbar p-1">
@@ -3787,7 +3681,6 @@ export default function App() {
                               </span>
                               <span className="font-bold text-slate-800 flex items-center gap-1">
                                 {item.studentName}
-                                {isKim && <span className="text-[10px] bg-red-100 text-red-700 px-1 py-0.2 rounded font-black">체크</span>}
                               </span>
                               <span className={cn(
                                 "px-2 py-0.5 rounded-md text-[11px] font-black",
@@ -3834,7 +3727,7 @@ export default function App() {
                       <div className="p-2 bg-white/80 rounded-xl border border-amber-200/80 space-y-1">
                         <p className="font-black text-amber-800">1. 나이스 화면 [조회] 클릭 여부 (가장 빈번한 원인!)</p>
                         <p className="text-slate-600 leading-relaxed">
-                          나이스 탭의 <strong>[학적] &gt; [출결관리] &gt; [일일출결관리]</strong> 화면에서 반드시 대상 날짜(<strong>{neisDateStr}</strong>)와 <strong>3학년 2반</strong>을 선택하고 <strong>[조회] 버튼을 눌러 학생 명단 표가 화면에 나타난 상태</strong>여야 확장 프로그램이 학생 셀을 찾아 입력할 수 있습니다.
+                          나이스 탭의 <strong>[학적] &gt; [출결관리] &gt; [일일출결관리]</strong> 화면에서 반드시 대상 날짜(<strong>{neisDateStr}</strong>)와 <strong>{classInfo.grade}학년 {classInfo.classNumber}반</strong>을 선택하고 <strong>[조회] 버튼을 눌러 학생 명단 표가 화면에 나타난 상태</strong>여야 확장 프로그램이 학생 셀을 찾아 입력할 수 있습니다.
                         </p>
                       </div>
 
@@ -3915,9 +3808,8 @@ export default function App() {
                     <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-start gap-2">
                       <span className="text-base leading-none">💡</span>
                       <div className="leading-relaxed">
-                        <strong>[안내] 크롬 확장 프로그램 단일 폴더:</strong><br />
-                        확장 프로그램 폴더가 <strong>D:\util\neis_attendance</strong> 하나로 일원화되었습니다.
-                        크롬 <strong>[chrome://extensions]</strong>에서 해당 폴더를 로드해 두시면 이후 추가 다운로드나 폴더 변경 없이 바로 사용하실 수 있습니다!
+                        <strong>[안내] 크롬 확장 프로그램 설치 방법 (1회만 설정):</strong><br />
+                        위의 <strong>[확장 프로그램 ZIP 다운로드]</strong> 버튼을 눌러 압축을 푼 뒤, 크롬 <strong>[chrome://extensions]</strong>에서 압축 해제한 폴더를 한 번만 등록해 두시면 전국 17개 시도교육청 나이스에서 바로 사용하실 수 있습니다!
                       </div>
                     </div>
 
@@ -3926,10 +3818,10 @@ export default function App() {
                       <div className="p-3 bg-white rounded-xl border border-slate-200 space-y-1 shadow-2xs">
                         <div className="flex items-center gap-1.5 font-black text-emerald-700">
                           <span className="w-5 h-5 rounded-full bg-emerald-100 flex items-center justify-center text-[11px]">1</span>
-                          <span>확장 프로그램 폴더 확인</span>
+                          <span>ZIP 다운로드 및 압축 풀기</span>
                         </div>
                         <p className="text-[11px] text-slate-500 leading-relaxed">
-                          <strong>D:\util\neis_attendance</strong> 폴더에 최신 자동입력 파일이 준비되어 있습니다.
+                          우측 상단 <strong>[ZIP 다운로드]</strong> 후 원하는 위치(예: 문서 또는 다운로드 폴더)에 압축을 풉니다.
                         </p>
                       </div>
 
@@ -3949,7 +3841,7 @@ export default function App() {
                           <span>폴더 로드 (완료!)</span>
                         </div>
                         <p className="text-[11px] text-slate-500 leading-relaxed">
-                          좌측 상단 <strong>[압축해제된 확장프로그램 로드]</strong>로 <strong>D:\util\neis_attendance</strong>를 선택합니다!
+                          좌측 상단 <strong>[압축해제된 확장프로그램 로드]</strong>를 눌러 방금 압축을 푼 폴더를 선택합니다!
                         </p>
                       </div>
                     </div>
@@ -4173,10 +4065,6 @@ export default function App() {
                 <button 
                   onClick={() => {
                     setStudents(STUDENTS);
-                    if (user) {
-                      const studentsRef = doc(db, 'users', user.uid, 'settings', 'students');
-                      setDoc(studentsRef, { list: encryptStudentList(STUDENTS, user.uid), updatedAt: serverTimestamp() }).catch(() => {});
-                    }
                     toast.success('기본 명단(25명)으로 초기화되었습니다.');
                   }}
                   className="py-3.5 px-3 border-2 border-dashed border-slate-200 rounded-2xl flex items-center justify-center gap-1.5 text-slate-500 hover:text-emerald-600 hover:border-emerald-400 hover:bg-emerald-50/50 transition-all font-black text-xs"
@@ -4253,7 +4141,41 @@ export default function App() {
             className="fixed inset-0 z-[190]"
             onClick={() => setIsManageMenuOpen(false)}
           />
-          <div className="fixed top-16 sm:top-20 right-4 sm:right-8 z-[200] w-56 bg-white rounded-2xl shadow-2xl border border-slate-200/90 py-1.5 animate-in fade-in zoom-in-95 duration-150">
+          <div className="fixed top-16 sm:top-20 right-4 sm:right-8 z-[200] w-60 bg-white rounded-2xl shadow-2xl border border-slate-200/90 py-1.5 animate-in fade-in zoom-in-95 duration-150">
+            <button
+              onClick={() => {
+                setIsManageMenuOpen(false);
+                setOnboardingStep(1);
+                setIsOnboardingOpen(true);
+              }}
+              className="w-full px-4 py-2.5 text-left text-xs font-bold text-indigo-700 hover:bg-indigo-50 flex items-center gap-2.5 transition-colors cursor-pointer"
+            >
+              <Sparkles size={15} className="text-indigo-500" />
+              <span>처음 설정 가이드</span>
+            </button>
+            <button
+              onClick={() => {
+                setIsManageMenuOpen(false);
+                handleLoadFromGoogleSheet();
+              }}
+              className="w-full px-4 py-2.5 text-left text-xs font-bold text-emerald-700 hover:bg-emerald-50 flex items-center gap-2.5 transition-colors cursor-pointer"
+            >
+              <FileSpreadsheet size={15} className="text-emerald-600" />
+              <span>내 구글 시트에서 불러오기</span>
+            </button>
+            {spreadsheetId && (
+              <a
+                href={getSpreadsheetUrl(spreadsheetId)}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setIsManageMenuOpen(false)}
+                className="w-full px-4 py-2.5 text-left text-xs font-bold text-emerald-700 hover:bg-emerald-50 flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <ExternalLink size={15} className="text-emerald-600" />
+                <span>내 구글 시트 열기</span>
+              </a>
+            )}
+            <div className="my-1 border-t border-slate-100" />
             <button
               onClick={() => {
                 setIsManageMenuOpen(false);
@@ -5335,11 +5257,269 @@ export default function App() {
         );
       })()}
 
+      {/* Teacher Onboarding Wizard Modal */}
+      {isOnboardingOpen && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[230] flex items-center justify-center p-4">
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: 12 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            className="bg-white rounded-[28px] shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[90vh]"
+          >
+            {/* Header */}
+            <div className="px-6 py-5 bg-gradient-to-r from-indigo-600 to-emerald-600 text-white flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 bg-white/20 rounded-2xl flex items-center justify-center">
+                  <Sparkles size={20} />
+                </div>
+                <div>
+                  <h3 className="font-black text-lg tracking-tight">학급출첵 처음 설정 가이드</h3>
+                  <p className="text-[11px] text-white/85 font-medium">
+                    단계 {onboardingStep} / 3 · 선생님 학급에 맞게 1분 만에 설정하세요
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => {
+                  try { localStorage.setItem('attendance_onboarding_done_v1', '1'); } catch (_) {}
+                  setIsOnboardingOpen(false);
+                }}
+                className="p-1.5 hover:bg-white/20 rounded-full transition-colors cursor-pointer"
+                title="닫기"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Step Indicator */}
+            <div className="px-6 pt-4 flex items-center gap-2">
+              {[
+                { step: 1 as const, label: '1. 학급·교육청' },
+                { step: 2 as const, label: '2. 학생 명단' },
+                { step: 3 as const, label: '3. 내 구글 시트' },
+              ].map((item) => (
+                <button
+                  key={item.step}
+                  onClick={() => setOnboardingStep(item.step)}
+                  className={cn(
+                    "flex-1 py-2 rounded-xl text-xs font-black transition-all cursor-pointer",
+                    onboardingStep === item.step
+                      ? "bg-indigo-600 text-white shadow-sm"
+                      : onboardingStep > item.step
+                      ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                      : "bg-slate-100 text-slate-500"
+                  )}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Body */}
+            <div className="p-6 overflow-y-auto space-y-4">
+              {onboardingStep === 1 && (
+                <div className="space-y-4">
+                  <div className="p-3.5 bg-indigo-50/70 border border-indigo-100 rounded-2xl text-xs text-indigo-900 leading-relaxed">
+                    <strong>담임 학급</strong>과 <strong>소속 시도교육청</strong>을 설정해 두시면, 나이스 출결 자동입력 시 해당 교육청 포털로 바로 연결됩니다.
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-black text-slate-500 px-1">학년</label>
+                      <div className="relative">
+                        <input
+                          type="number"
+                          min={1}
+                          max={6}
+                          value={classInfo.grade}
+                          onChange={(e) => setClassInfo(prev => ({ ...prev, grade: Math.max(1, Number(e.target.value) || 1) }))}
+                          className="w-full h-12 px-4 bg-slate-50 border border-slate-200 rounded-2xl font-black text-slate-800 text-center focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                        />
+                        <span className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-400 text-xs font-bold">학년</span>
+                      </div>
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-black text-slate-500 px-1">반</label>
+                      <div className="relative">
+                        <input
+                          type="number"
+                          min={1}
+                          max={30}
+                          value={classInfo.classNumber}
+                          onChange={(e) => setClassInfo(prev => ({ ...prev, classNumber: Math.max(1, Number(e.target.value) || 1) }))}
+                          className="w-full h-12 px-4 bg-slate-50 border border-slate-200 rounded-2xl font-black text-slate-800 text-center focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                        />
+                        <span className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-400 text-xs font-bold">반</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-black text-slate-500 px-1">소속 시도교육청</label>
+                    <select
+                      value={neisOfficeCode}
+                      onChange={(e) => setNeisOfficeCode(e.target.value)}
+                      className="w-full h-12 px-4 bg-slate-50 border border-slate-200 rounded-2xl font-bold text-slate-700 text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                    >
+                      <option value="">전국 나이스 포털 (직접 선택)</option>
+                      {NEIS_OFFICES.map((office) => (
+                        <option key={office.code} value={office.code}>
+                          {office.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              {onboardingStep === 2 && (
+                <div className="space-y-3">
+                  <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl text-xs text-slate-700 leading-relaxed">
+                    우리 반 학생 이름을 <strong>한 줄에 한 명씩</strong> 붙여넣으시면 1번부터 자동으로 번호가 부여됩니다. (나중에 상단 학생 이름 칸을 눌러서도 언제든 수정할 수 있어요.)
+                  </div>
+                  <textarea
+                    rows={7}
+                    value={onboardingBulkNames}
+                    onChange={(e) => setOnboardingBulkNames(e.target.value)}
+                    placeholder={"예시)\n김민수\n이서연\n박지훈\n..."}
+                    className="w-full p-3.5 bg-slate-50 border border-slate-200 rounded-2xl text-sm font-medium text-slate-800 focus:ring-2 focus:ring-indigo-500 focus:outline-none resize-none"
+                  />
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 px-1">
+                    <span>
+                      현재 등록된 학생: <strong className="text-indigo-600">{students.length}명</strong>
+                    </span>
+                    {onboardingBulkNames.trim() && (
+                      <span className="text-emerald-600 font-bold">
+                        입력 감지: {onboardingBulkNames.split(/[,|\n]/).map(s => s.trim()).filter(Boolean).length}명
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {onboardingStep === 3 && (
+                <div className="space-y-4">
+                  <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl space-y-2">
+                    <div className="flex items-center gap-2 text-emerald-800 font-black text-sm">
+                      <FileSpreadsheet size={18} className="text-emerald-600" />
+                      <span>교사 개인 구글 시트 저장 방식 (안심 보안)</span>
+                    </div>
+                    <ul className="text-xs text-emerald-900/90 space-y-1.5 list-disc pl-4 leading-relaxed">
+                      <li>학생 이름과 출결 기록은 <strong>개발자 서버에 일절 저장되지 않습니다.</strong></li>
+                      <li>구글 로그인 시 <strong>선생님 본인의 구글 드라이브</strong>에 <code>[학급출첵]</code> 스프레드시트가 자동 생성되어 안전하게 보관됩니다.</li>
+                      <li>학교 PC와 개인 노트북·스마트폰에서 같은 구글 계정으로 로그인하면 내 시트 데이터를 그대로 이어서 쓸 수 있습니다.</li>
+                    </ul>
+                  </div>
+
+                  {user && spreadsheetId ? (
+                    <div className="p-3.5 bg-white border border-emerald-200 rounded-2xl flex items-center justify-between">
+                      <div className="flex items-center gap-2.5">
+                        <CheckCircle size={18} className="text-emerald-500" />
+                        <div className="text-xs">
+                          <div className="font-black text-slate-800">구글 시트 연동 완료!</div>
+                          <div className="text-[11px] text-slate-500 truncate max-w-[220px]">{spreadsheetTitle || user.email}</div>
+                        </div>
+                      </div>
+                      <a
+                        href={getSpreadsheetUrl(spreadsheetId)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-1.5 bg-emerald-600 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 flex items-center gap-1"
+                      >
+                        <span>시트 열기</span>
+                        <ExternalLink size={12} />
+                      </a>
+                    </div>
+                  ) : (
+                    <button
+                      onClick={async () => {
+                        await handleLogin();
+                      }}
+                      className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl font-black text-sm shadow-lg shadow-emerald-100 flex items-center justify-center gap-2 transition-all cursor-pointer"
+                    >
+                      <FileSpreadsheet size={18} />
+                      <span>구글 로그인하고 내 출결 시트 만들기</span>
+                    </button>
+                  )}
+
+                  {!isMobile && (
+                    <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl flex items-center justify-between gap-2 text-xs">
+                      <div className="text-slate-600">
+                        <strong className="text-slate-800">나이스 자동입력 확장프로그램</strong>이 필요하신가요?
+                      </div>
+                      <button
+                        onClick={() => handleDownloadExtensionZip()}
+                        className="px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 rounded-xl font-bold text-slate-700 whitespace-nowrap cursor-pointer"
+                      >
+                        ZIP 다운로드
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Footer */}
+            <div className="px-6 py-4 bg-slate-50 border-t border-slate-100 flex items-center justify-between gap-3">
+              {onboardingStep > 1 ? (
+                <button
+                  onClick={() => setOnboardingStep((prev) => (prev === 3 ? 2 : 1))}
+                  className="px-4 py-2.5 bg-white border border-slate-200 text-slate-600 rounded-xl font-bold text-xs hover:bg-slate-100 cursor-pointer"
+                >
+                  이전
+                </button>
+              ) : (
+                <button
+                  onClick={() => {
+                    try { localStorage.setItem('attendance_onboarding_done_v1', '1'); } catch (_) {}
+                    setIsOnboardingOpen(false);
+                  }}
+                  className="px-4 py-2.5 text-slate-400 hover:text-slate-600 font-bold text-xs cursor-pointer"
+                >
+                  건너뛰기
+                </button>
+              )}
+
+              {onboardingStep < 3 ? (
+                <button
+                  onClick={() => {
+                    if (onboardingStep === 2 && onboardingBulkNames.trim()) {
+                      const names = onboardingBulkNames
+                        .split(/[,|\n]/)
+                        .map((n) => n.trim())
+                        .filter((n) => n.length > 0);
+                      if (names.length > 0) {
+                        setStudents(names.map((name, idx) => ({ id: idx + 1, name })));
+                        toast.success(`${names.length}명의 학생 명단이 등록되었습니다.`);
+                        setOnboardingBulkNames('');
+                      }
+                    }
+                    setOnboardingStep((prev) => (prev === 1 ? 2 : 3));
+                  }}
+                  className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-black text-xs shadow-md shadow-indigo-100 cursor-pointer"
+                >
+                  다음 단계 →
+                </button>
+              ) : (
+                <button
+                  onClick={() => {
+                    try { localStorage.setItem('attendance_onboarding_done_v1', '1'); } catch (_) {}
+                    setIsOnboardingOpen(false);
+                    toast.success('초기 설정이 완료되었습니다!');
+                  }}
+                  className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-black text-xs shadow-md shadow-indigo-100 cursor-pointer"
+                >
+                  학급출첵 시작하기
+                </button>
+              )}
+            </div>
+          </motion.div>
+        </div>
+      )}
+
       {/* Class Info Modal */}
       <ClassInfoModal 
         isOpen={isClassInfoModalOpen}
         onClose={() => setIsClassInfoModalOpen(false)}
         classInfo={classInfo}
+        neisOfficeCode={neisOfficeCode}
         onSave={handleSaveClassInfo}
       />
       <Toaster richColors closeButton position="bottom-right" />

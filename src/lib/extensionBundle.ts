@@ -1750,8 +1750,8 @@ export const EXTENSION_BACKGROUND_JS = `// =====================================
 // 파일명: background.js (버전: 3.5.1 - [일일출결관리] 화면 정밀 식별 & 상단 가이드 배너)
 // ==============================================================
 
-// 대전광역시교육청 4세대 나이스 포털 기본값
-const DEFAULT_NEIS_URL = 'https://dje.neis.go.kr';
+// 전국 4세대 나이스 포털 기본값 (웹앱에서 소속 시도교육청 URL 전달 시 우선 사용)
+const DEFAULT_NEIS_URL = 'https://www.neis.go.kr';
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === 'OPEN_NEIS_TAB') {
@@ -1790,8 +1790,9 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
       // 1. 나이스 창이 아예 안 열려 있다면: 자동으로 나이스 창을 띄우고 데이터 보관
       if (candidateTabs.length === 0) {
+        const targetNeisUrl = (payload && payload.neisUrl) || DEFAULT_NEIS_URL;
         chrome.storage.local.set({ lastNeisPayload: payload, pendingAutoSync: true }, () => {
-          chrome.tabs.create({ url: DEFAULT_NEIS_URL }, (newTab) => {
+          chrome.tabs.create({ url: targetNeisUrl }, (newTab) => {
             if (senderTabId) {
               chrome.scripting.executeScript({
                 target: { tabId: senderTabId },

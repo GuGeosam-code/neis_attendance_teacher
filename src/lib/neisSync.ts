@@ -17,7 +17,7 @@ export interface NeisAttendanceItem {
 // 1. [나이스로 자동입력] 버튼 클릭 시 호출
 export function syncAttendanceWithNeis(
   attendanceList: NeisAttendanceItem[],
-  meta?: { grade?: number; classNum?: number; date?: string; mode?: string; month?: string }
+  meta?: { grade?: number; classNum?: number; date?: string; mode?: string; month?: string; neisUrl?: string }
 ) {
   const payload = attendanceList.map(item => {
     const isAbsence = item.type === '결석';
@@ -55,8 +55,8 @@ export function syncAttendanceWithNeis(
       allDay: isAbsence,
       reason: noteText,
       note: noteText,
-      grade: item.grade || meta?.grade || 3,
-      classNum: item.classNum || meta?.classNum || 2
+      grade: item.grade || meta?.grade || 1,
+      classNum: item.classNum || meta?.classNum || 1
     };
   });
 
@@ -69,8 +69,9 @@ export function syncAttendanceWithNeis(
     mode: meta?.mode || (meta?.month ? 'monthly' : 'daily'),
     month: currentMonth,
     date: selectedDate,
-    grade: meta?.grade || payload[0]?.grade || 3,
-    classNum: meta?.classNum || payload[0]?.classNum || 2,
+    grade: meta?.grade || payload[0]?.grade || 1,
+    classNum: meta?.classNum || payload[0]?.classNum || 1,
+    neisUrl: meta?.neisUrl || 'https://www.neis.go.kr',
     records: payload
   };
 
