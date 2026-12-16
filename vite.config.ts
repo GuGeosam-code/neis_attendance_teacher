@@ -6,6 +6,7 @@ import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(({mode}) => {
   const env = loadEnv(mode, '.', '');
+  const basePath = env.VITE_BASE_PATH || './';
   return {
     plugins: [
       react(), 
@@ -43,14 +44,14 @@ export default defineConfig(({mode}) => {
         manifest: {
           name: '학급출첵',
           short_name: '학급출첵',
-          description: '3학년 2반 학급 출결 관리 앱 학급출첵',
+          description: '교사용 학급 출결 관리 및 나이스(NEIS) 연동 앱 학급출첵',
           lang: 'ko',
           theme_color: '#4f46e5',
           background_color: '#ffffff',
           display: 'standalone',
           orientation: 'portrait',
-          scope: '/',
-          start_url: '/',
+          scope: basePath,
+          start_url: basePath,
           icons: [
             {
               src: 'icon.svg',
@@ -74,7 +75,7 @@ export default defineConfig(({mode}) => {
         }
       })
     ],
-    base: '/',
+    base: basePath,
     define: {
       'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY),
     },
