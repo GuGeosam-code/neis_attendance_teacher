@@ -62,7 +62,8 @@ import {
   Minus,
   StickyNote,
   FileSpreadsheet,
-  Sparkles
+  Sparkles,
+  Search
 } from 'lucide-react';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -373,6 +374,27 @@ export default function App() {
   const [showNeisTroubleshoot, setShowNeisTroubleshoot] = useState(true);
   const [showNeisJson, setShowNeisJson] = useState(false);
   const [copiedNeisText, setCopiedNeisText] = useState(false);
+
+  // 상단 돋보기 검색창 (이름 · 출결 사유 · 유형 · 날짜 · 메모 통합 검색)
+  const [searchQuery, setSearchQuery] = useState('');
+  const [isSearchFocused, setIsSearchFocused] = useState(false);
+  const [searchCopied, setSearchCopied] = useState(false);
+  const searchInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        setIsSearchFocused(true);
+      } else if (e.key === 'Escape' && isSearchFocused) {
+        setIsSearchFocused(false);
+        searchInputRef.current?.blur();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isSearchFocused]);
   const [viewingDaySummary, setViewingDaySummary] = useState<Date | null>(null);
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [isBulkAddOpen, setIsBulkAddOpen] = useState(false);
@@ -962,6 +984,112 @@ export default function App() {
   const isHolidayDate = (date: Date | string): boolean => {
     return getHolidayName(date) !== null;
   };
+
+  // 상단 돋보기 검색창 통합 검색 결과
+  const searchResults = useMemo(() => {
+    const raw = searchQuery.trim();
+    if (!raw) return { records: [] as Array<{
+      key: string;
+      dateStr: string;
+      dateObj: Date | null;
+      studentId: number;
+      studentName: string;
+      status: AttendanceStatus;
+      statusLabel: string;
+      color: string;
+      bgColor: string;
+      period?: number | string;
+      note?: string;
+    }>, memos: [] as Array<{ studentId: number; studentName: string; text: string }> };
+
+    const terms = raw.toLowerCase().split(/\s+/).filter(Boolean);
+    const studentMap = new Map<number, string>(students.map((s) => [s.id, s.name]));
+    const catMap = new Map(ATTENDANCE_CATEGORIES.map((c) => [c.id, c]));
+
+    const matchedRecords: Array<{
+      key: string;
+      dateStr: string;
+      dateObj: Date | null;
+      studentId: number;
+      studentName: string;
+      status: AttendanceStatus;
+      statusLabel: string;
+      color: string;
+      bgColor: string;
+      period?: number | string;
+      note?: string;
+    }> = [];
+
+    Object.entries(records).forEach(([key, val]) => {
+      const rec = val as AttendanceRecordValue;
+      if (!rec || !rec.status || rec.status === 'attendance') return;
+      const match = key.match(/^(\d+)-(\d{4}-\d{2}-\d{2})$/);
+      if (!match) return;
+      const studentId = Number(match[1]);
+      const dateStr = match[2];
+      const studentName = studentMap.get(studentId) || `${studentId}번`;
+      const cat = catMap.get(rec.status);
+      const statusLabel = cat?.label || rec.status;
+      const statusCompact = statusLabel.replace(/\s+/g, '');
+      const monthNum = parseInt(dateStr.slice(5, 7), 10);
+      const dayNum = parseInt(dateStr.slice(8, 10), 10);
+      const periodText = rec.period !== undefined && rec.period !== null
+        ? (typeof rec.period === 'number' ? `${rec.period}교시` : String(rec.period))
+        : '';
+
+      const haystack = [
+        studentName,
+        `${studentId}번`,
+        dateStr,
+        `${monthNum}월`,
+        `${monthNum}/${dayNum}`,
+        `${monthNum}.${dayNum}`,
+        statusLabel,
+        statusCompact,
+        periodText,
+        rec.note || '',
+      ].join(' ').toLowerCase();
+
+      if (terms.every((t) => haystack.includes(t))) {
+        let dateObj: Date | null = null;
+        try {
+          dateObj = parseISO(dateStr);
+        } catch (_) {}
+        matchedRecords.push({
+          key,
+          dateStr,
+          dateObj,
+          studentId,
+          studentName,
+          status: rec.status,
+          statusLabel,
+          color: cat?.color || 'text-slate-700',
+          bgColor: cat?.bgColor || 'bg-slate-100',
+          period: rec.period,
+          note: rec.note,
+        });
+      }
+    });
+
+    matchedRecords.sort((a, b) => {
+      if (a.dateStr !== b.dateStr) return b.dateStr.localeCompare(a.dateStr);
+      return a.studentId - b.studentId;
+    });
+
+    const matchedMemos: Array<{ studentId: number; studentName: string; text: string }> = [];
+    Object.entries(studentMemos).forEach(([idStr, text]) => {
+      if (!text || !text.trim()) return;
+      const studentId = Number(idStr);
+      const studentName = studentMap.get(studentId) || `${studentId}번`;
+      const haystack = `${studentId}번 ${studentName} ${text}`.toLowerCase();
+      if (terms.every((t) => haystack.includes(t))) {
+        matchedMemos.push({ studentId, studentName, text: text.trim() });
+      }
+    });
+    matchedMemos.sort((a, b) => a.studentId - b.studentId);
+
+    return { records: matchedRecords, memos: matchedMemos };
+  }, [searchQuery, records, students, studentMemos]);
 
   // 메모가 등록된 학생 목록 (번호순)
   const memoStudentList = useMemo(() => {
@@ -2165,6 +2293,48 @@ export default function App() {
                     </span>
                   )}
                 </button>
+
+                {/* 돋보기 통합 검색창 (이름 · 사유 · 출결유형 · 날짜 · 메모) */}
+                <div className="relative flex items-center">
+                  <Search
+                    size={13}
+                    className={cn(
+                      "absolute left-2.5 pointer-events-none transition-colors",
+                      isSearchFocused || searchQuery ? "text-indigo-600" : "text-slate-400"
+                    )}
+                  />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={searchQuery}
+                    onFocus={() => setIsSearchFocused(true)}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setIsSearchFocused(true);
+                    }}
+                    placeholder="이름 · 사유 · 유형 검색..."
+                    title="학생 이름, 사유(면접/체험학습/독감 등), 출결유형, 날짜(10월 등), 메모를 통합 검색합니다 (단축키 Ctrl+K)"
+                    className={cn(
+                      "pl-7 pr-7 py-1 text-[11px] sm:text-xs font-medium rounded-full border transition-all focus:outline-none",
+                      isSearchFocused || searchQuery
+                        ? "w-44 sm:w-64 bg-white border-indigo-400 ring-2 ring-indigo-100 text-slate-800"
+                        : "w-36 sm:w-48 bg-slate-50 border-slate-200 text-slate-700 hover:bg-white hover:border-slate-300"
+                    )}
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery('');
+                        searchInputRef.current?.focus();
+                      }}
+                      className="absolute right-2 p-0.5 rounded-full text-slate-400 hover:text-slate-600 hover:bg-slate-200/70 transition-colors cursor-pointer"
+                      title="검색어 지우기"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
 
               </div>
 
@@ -5487,6 +5657,155 @@ export default function App() {
             </div>
           </motion.div>
         </div>
+      )}
+
+      {/* Global Search Results Floating Panel */}
+      {isSearchFocused && searchQuery.trim().length > 0 && (
+        <>
+          <div
+            className="fixed inset-0 z-[205] bg-slate-900/15"
+            onClick={() => setIsSearchFocused(false)}
+          />
+          <div className="fixed top-28 sm:top-32 left-1/2 -translate-x-1/2 z-[210] w-[94vw] max-w-xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[70vh]">
+            {/* Panel Header */}
+            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200/80 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Search size={15} className="text-indigo-600 flex-shrink-0" />
+                <span className="text-xs font-black text-slate-800 truncate">
+                  &ldquo;{searchQuery.trim()}&rdquo; 검색 결과
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 text-[10px] font-black flex-shrink-0">
+                  출결 {searchResults.records.length}건
+                  {searchResults.memos.length > 0 ? ` · 메모 ${searchResults.memos.length}건` : ''}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 flex-shrink-0">
+                {searchResults.records.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const lines = [
+                        `[${classInfo.grade}학년 ${classInfo.classNumber}반 "${searchQuery.trim()}" 출결 검색 결과 (${searchResults.records.length}건)]`,
+                        ...searchResults.records.map((r) => {
+                          const p = r.period !== undefined && r.period !== null
+                            ? ` (${typeof r.period === 'number' ? `${r.period}교시` : r.period})`
+                            : '';
+                          const n = r.note ? ` - ${r.note}` : '';
+                          return `• ${r.dateStr} | ${r.studentId}번 ${r.studentName} | ${r.statusLabel}${p}${n}`;
+                        }),
+                      ];
+                      navigator.clipboard.writeText(lines.join('\n'));
+                      setSearchCopied(true);
+                      toast.success('검색 결과가 클립보드에 복사되었습니다.');
+                      setTimeout(() => setSearchCopied(false), 2000);
+                    }}
+                    className="px-2.5 py-1 bg-white border border-slate-200 hover:bg-indigo-50 hover:border-indigo-200 hover:text-indigo-700 rounded-lg text-[11px] font-bold text-slate-600 flex items-center gap-1 transition-colors cursor-pointer"
+                  >
+                    {searchCopied ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
+                    <span>{searchCopied ? '복사됨' : '결과 복사'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setIsSearchFocused(false)}
+                  className="p-1 text-slate-400 hover:text-slate-600 hover:bg-slate-200/70 rounded-lg transition-colors cursor-pointer"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+            </div>
+
+            {/* Panel Body */}
+            <div className="overflow-y-auto p-3 space-y-3">
+              {searchResults.records.length === 0 && searchResults.memos.length === 0 ? (
+                <div className="py-10 text-center text-slate-400 space-y-1">
+                  <Search size={24} className="mx-auto text-slate-300 mb-2" />
+                  <p className="text-xs font-bold text-slate-600">일치하는 출결 기록이나 메모가 없습니다.</p>
+                  <p className="text-[11px] text-slate-400">
+                    학생 이름, 사유(예: 면접, 체험학습, 독감), 유형(예: 미인정), 날짜(예: 10월)로 검색해 보세요.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  {searchResults.memos.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[10px] font-black text-rose-600 uppercase tracking-wider px-1">
+                        학생 메모 ({searchResults.memos.length})
+                      </div>
+                      {searchResults.memos.map((m) => (
+                        <button
+                          key={`memo-${m.studentId}`}
+                          type="button"
+                          onClick={() => {
+                            setIsSearchFocused(false);
+                            setEditingStudentMemo({ studentId: m.studentId, text: m.text });
+                          }}
+                          className="w-full p-2.5 bg-rose-50/70 hover:bg-rose-100/70 border border-rose-200/80 rounded-xl flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="w-6 h-6 rounded-lg bg-rose-500 text-white font-black text-[11px] flex items-center justify-center flex-shrink-0">
+                              {m.studentId}
+                            </span>
+                            <span className="text-xs font-black text-slate-800 flex-shrink-0">{m.studentName}</span>
+                            <span className="text-xs text-rose-800 font-medium truncate">{m.text}</span>
+                          </div>
+                          <span className="text-[10px] font-bold text-rose-500 flex-shrink-0">메모 열기 →</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {searchResults.records.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[10px] font-black text-slate-400 uppercase tracking-wider px-1 flex items-center justify-between">
+                        <span>출결 기록 ({searchResults.records.length}건 · 최신순)</span>
+                        <span className="font-semibold text-indigo-500">클릭 시 해당 주간으로 이동</span>
+                      </div>
+                      {searchResults.records.map((r) => {
+                        const dayLabel = r.dateObj ? format(r.dateObj, 'yyyy-MM-dd (eee)', { locale: ko }) : r.dateStr;
+                        const periodBadge = r.period !== undefined && r.period !== null
+                          ? (typeof r.period === 'number' ? `${r.period}교시` : String(r.period))
+                          : '';
+                        return (
+                          <button
+                            key={r.key}
+                            type="button"
+                            onClick={() => {
+                              if (r.dateObj) {
+                                setCurrentDate(r.dateObj);
+                                toast.info(`${format(r.dateObj, 'yyyy년 M월 d일')} 주간으로 이동했습니다.`);
+                              }
+                              setIsSearchFocused(false);
+                            }}
+                            className="w-full p-2.5 bg-white hover:bg-indigo-50/60 border border-slate-200/80 hover:border-indigo-200 rounded-xl flex items-center justify-between gap-2 text-left transition-all cursor-pointer"
+                          >
+                            <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                              <span className="text-[11px] font-bold text-slate-500 tabular-nums flex-shrink-0">
+                                {dayLabel}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px] font-black flex-shrink-0">
+                                {r.studentId}번 {r.studentName}
+                              </span>
+                              <span className={cn("px-2 py-0.5 rounded-md text-[11px] font-black flex-shrink-0", r.bgColor, r.color)}>
+                                {r.statusLabel}{periodBadge ? ` · ${periodBadge}` : ''}
+                              </span>
+                              {r.note && (
+                                <span className="text-xs font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md truncate max-w-[200px]">
+                                  {r.note}
+                                </span>
+                              )}
+                            </div>
+                            <ChevronRight size={14} className="text-slate-300 flex-shrink-0" />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </>
       )}
 
       {/* Class Info Modal */}
