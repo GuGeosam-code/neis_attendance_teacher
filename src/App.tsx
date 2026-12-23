@@ -99,9 +99,11 @@ import {
   clearGoogleAccessToken,
   getSavedSpreadsheetId,
   getSpreadsheetUrl,
+  getSpreadsheetModifiedTime,
   findOrCreateAttendanceSheet,
   saveAllToGoogleSheet,
   loadAllFromGoogleSheet,
+  type LoadedSheetData,
 } from './lib/googleSheets';
 export { syncAttendanceWithNeis };
 import {
@@ -270,6 +272,10 @@ export default function App() {
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const isSheetLoadedRef = React.useRef<boolean>(false);
   const autoSaveTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastKnownModifiedTimeRef = React.useRef<string | null>(null);
+  const hasPendingLocalSaveRef = React.useRef<boolean>(false);
+  const isApplyingRemoteSyncRef = React.useRef<boolean>(false);
+  const lastFocusCheckRef = React.useRef<number>(0);
 
   const [isOnboardingOpen, setIsOnboardingOpen] = useState<boolean>(() => {
     try {
@@ -540,6 +546,21 @@ export default function App() {
     };
   }, []);
 
+  const applyLoadedSheetData = (loaded: LoadedSheetData) => {
+    isApplyingRemoteSyncRef.current = true;
+    setRecords(loaded.records);
+    if (loaded.students && loaded.students.length > 0) setStudents(loaded.students);
+    setStudentMemos(loaded.studentMemos);
+    if (loaded.classInfo) setClassInfo(loaded.classInfo);
+    if (loaded.fieldTripLimit) setFieldTripLimit(loaded.fieldTripLimit);
+    if (loaded.memoQuickPresets) setMemoQuickPresets(loaded.memoQuickPresets);
+    if (loaded.holidaySettings) setHolidaySettings(loaded.holidaySettings);
+    if (loaded.neisOfficeCode !== null) setNeisOfficeCode(loaded.neisOfficeCode);
+    setTimeout(() => {
+      isApplyingRemoteSyncRef.current = false;
+    }, 50);
+  };
+
   // 교사 개인 구글 시트 연결 및 초기 데이터 불러오기
   const connectAndLoadGoogleSheet = async (
     token: string,
@@ -564,22 +585,20 @@ export default function App() {
           holidaySettings,
           neisOfficeCode,
         });
+        lastKnownModifiedTimeRef.current = await getSpreadsheetModifiedTime(token, sheetInfo.spreadsheetId).catch(() => null);
         isSheetLoadedRef.current = true;
         setLastSyncedAt(format(new Date(), 'HH:mm:ss'));
         toast.success('내 구글 드라이브에 출결 시트가 자동 생성되었습니다!', {
           description: `"${sheetInfo.title}" 파일에 안전하게 저장됩니다.`,
         });
       } else if (loadFromSheet) {
-        const loaded = await loadAllFromGoogleSheet(token, sheetInfo.spreadsheetId);
+        const [loaded, modTime] = await Promise.all([
+          loadAllFromGoogleSheet(token, sheetInfo.spreadsheetId),
+          getSpreadsheetModifiedTime(token, sheetInfo.spreadsheetId).catch(() => null),
+        ]);
         if (!loaded.isEmpty) {
-          setRecords(loaded.records);
-          if (loaded.students && loaded.students.length > 0) setStudents(loaded.students);
-          setStudentMemos(loaded.studentMemos);
-          if (loaded.classInfo) setClassInfo(loaded.classInfo);
-          if (loaded.fieldTripLimit) setFieldTripLimit(loaded.fieldTripLimit);
-          if (loaded.memoQuickPresets) setMemoQuickPresets(loaded.memoQuickPresets);
-          if (loaded.holidaySettings) setHolidaySettings(loaded.holidaySettings);
-          if (loaded.neisOfficeCode !== null) setNeisOfficeCode(loaded.neisOfficeCode);
+          applyLoadedSheetData(loaded);
+          lastKnownModifiedTimeRef.current = modTime;
           setLastSyncedAt(format(new Date(), 'HH:mm:ss'));
           toast.success('내 구글 시트에서 데이터를 불러왔습니다.', {
             description: `출결 기록 ${Object.keys(loaded.records).length}건 연동 완료`,
@@ -595,10 +614,14 @@ export default function App() {
             holidaySettings,
             neisOfficeCode,
           });
+          lastKnownModifiedTimeRef.current = await getSpreadsheetModifiedTime(token, sheetInfo.spreadsheetId).catch(() => null);
           setLastSyncedAt(format(new Date(), 'HH:mm:ss'));
+        } else {
+          lastKnownModifiedTimeRef.current = modTime;
         }
         isSheetLoadedRef.current = true;
       } else {
+        lastKnownModifiedTimeRef.current = await getSpreadsheetModifiedTime(token, sheetInfo.spreadsheetId).catch(() => null);
         isSheetLoadedRef.current = true;
       }
       return sheetInfo.spreadsheetId;
@@ -619,11 +642,14 @@ export default function App() {
   // 데이터 변경 시 교사 개인 구글 시트 자동 저장 (2.5초 디바운스)
   useEffect(() => {
     if (!user || !googleAccessToken || !spreadsheetId || !isSheetLoadedRef.current) return;
+    if (isApplyingRemoteSyncRef.current) return;
 
+    hasPendingLocalSaveRef.current = true;
     if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
     autoSaveTimerRef.current = setTimeout(async () => {
       const validToken = getGoogleAccessToken(user.email);
       if (!validToken) {
+        hasPendingLocalSaveRef.current = false;
         setGoogleAccessToken(null);
         return;
       }
@@ -639,6 +665,8 @@ export default function App() {
           holidaySettings,
           neisOfficeCode,
         });
+        const newModTime = await getSpreadsheetModifiedTime(validToken, spreadsheetId).catch(() => null);
+        if (newModTime) lastKnownModifiedTimeRef.current = newModTime;
         setLastSyncedAt(format(new Date(), 'HH:mm:ss'));
       } catch (err) {
         if (err instanceof GoogleSheetsAuthError) {
@@ -647,6 +675,7 @@ export default function App() {
           console.error('Auto-save to Google Sheet failed:', err);
         }
       } finally {
+        hasPendingLocalSaveRef.current = false;
         setIsSyncing(false);
       }
     }, 2500);
@@ -655,6 +684,76 @@ export default function App() {
       if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
     };
   }, [records, students, studentMemos, classInfo, fieldTripLimit, memoQuickPresets, holidaySettings, neisOfficeCode, user, googleAccessToken, spreadsheetId]);
+
+  // 탭 복귀 시 + 1분 주기 다른 기기 변경사항 자동 감지 및 불러오기
+  useEffect(() => {
+    if (!user || !googleAccessToken || !spreadsheetId) return;
+
+    const checkAndPullRemoteChanges = async (forceThrottleCheck: boolean = false) => {
+      if (document.hidden) return;
+      if (!isSheetLoadedRef.current || hasPendingLocalSaveRef.current) return;
+
+      const now = Date.now();
+      if (forceThrottleCheck && now - lastFocusCheckRef.current < 5000) return;
+      lastFocusCheckRef.current = now;
+
+      const validToken = getGoogleAccessToken(user.email);
+      if (!validToken) {
+        setGoogleAccessToken(null);
+        return;
+      }
+
+      try {
+        const remoteModTime = await getSpreadsheetModifiedTime(validToken, spreadsheetId);
+        if (!remoteModTime) return;
+
+        if (!lastKnownModifiedTimeRef.current) {
+          lastKnownModifiedTimeRef.current = remoteModTime;
+          return;
+        }
+
+        if (remoteModTime !== lastKnownModifiedTimeRef.current && !hasPendingLocalSaveRef.current) {
+          setIsSyncing(true);
+          const loaded = await loadAllFromGoogleSheet(validToken, spreadsheetId);
+          if (!loaded.isEmpty && !hasPendingLocalSaveRef.current) {
+            applyLoadedSheetData(loaded);
+            lastKnownModifiedTimeRef.current = remoteModTime;
+            setLastSyncedAt(format(new Date(), 'HH:mm:ss'));
+            toast.info('다른 기기의 변경사항을 구글 시트에서 자동 반영했습니다.', {
+              duration: 3000,
+            });
+          }
+          setIsSyncing(false);
+        }
+      } catch (err) {
+        setIsSyncing(false);
+        if (err instanceof GoogleSheetsAuthError) {
+          setGoogleAccessToken(null);
+        }
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        checkAndPullRemoteChanges(true);
+      }
+    };
+    const handleWindowFocus = () => {
+      checkAndPullRemoteChanges(true);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('focus', handleWindowFocus);
+    const pollTimer = setInterval(() => {
+      checkAndPullRemoteChanges(false);
+    }, 60 * 1000);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('focus', handleWindowFocus);
+      clearInterval(pollTimer);
+    };
+  }, [user, googleAccessToken, spreadsheetId]);
 
   const handleLogin = async () => {
     try {
@@ -759,6 +858,8 @@ export default function App() {
       });
 
       isSheetLoadedRef.current = true;
+      lastKnownModifiedTimeRef.current = await getSpreadsheetModifiedTime(authRes.token, sid).catch(() => null);
+      hasPendingLocalSaveRef.current = false;
       setLastSyncedAt(format(new Date(), 'HH:mm:ss'));
       toast.dismiss(notification);
       toast.success('내 구글 시트에 저장 완료!', {

@@ -129,6 +129,19 @@ export function getSpreadsheetUrl(spreadsheetId: string): string {
   return `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`;
 }
 
+export async function getSpreadsheetModifiedTime(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<string | null> {
+  const res = await googleApiFetch(
+    `https://www.googleapis.com/drive/v3/files/${spreadsheetId}?fields=modifiedTime`,
+    accessToken
+  );
+  if (!res.ok) return null;
+  const data = await res.json();
+  return typeof data?.modifiedTime === 'string' ? data.modifiedTime : null;
+}
+
 async function googleApiFetch(url: string, accessToken: string, options: RequestInit = {}): Promise<Response> {
   const res = await fetch(url, {
     ...options,
