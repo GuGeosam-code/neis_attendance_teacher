@@ -98,6 +98,7 @@ import {
   GoogleSheetsAuthError,
   saveGoogleAccessToken,
   getGoogleAccessToken,
+  getGoogleAccessTokenExpiresAt,
   clearGoogleAccessToken,
   getSavedSpreadsheetId,
   getSpreadsheetUrl,
@@ -111,6 +112,8 @@ export { syncAttendanceWithNeis };
 import {
   type GoogleUserProfile,
   getStoredGoogleUser,
+  hasPersistentGoogleSession,
+  refreshGoogleAccessTokenSilently,
   signInWithGoogleGis,
   signOutGoogleGis,
 } from './lib/googleAuth';
@@ -268,14 +271,22 @@ export default function App() {
       return '';
     }
   });
-  const [googleAccessToken, setGoogleAccessToken] = useState<string | null>(() => getGoogleAccessToken());
-  const [spreadsheetId, setSpreadsheetId] = useState<string | null>(null);
+  const [googleAccessToken, setGoogleAccessToken] = useState<string | null>(() => {
+    const savedUser = getStoredGoogleUser();
+    return getGoogleAccessToken(savedUser?.email);
+  });
+  const [spreadsheetId, setSpreadsheetId] = useState<string | null>(() => {
+    const savedUser = getStoredGoogleUser();
+    return savedUser ? getSavedSpreadsheetId(savedUser.email) : null;
+  });
   const [spreadsheetTitle, setSpreadsheetTitle] = useState<string>('');
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const isSheetLoadedRef = React.useRef<boolean>(false);
   const autoSaveTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastKnownModifiedTimeRef = React.useRef<string | null>(null);
   const hasPendingLocalSaveRef = React.useRef<boolean>(false);
+  const hasUnsavedOfflineChangesRef = React.useRef<boolean>(false);
+  const isInitialDataEffectRef = React.useRef<boolean>(true);
   const isApplyingRemoteSyncRef = React.useRef<boolean>(false);
   const lastFocusCheckRef = React.useRef<number>(0);
 
@@ -538,6 +549,19 @@ export default function App() {
       if (existingToken) {
         setGoogleAccessToken(existingToken);
         connectAndLoadGoogleSheet(existingToken, savedUser.email, true);
+      } else if (hasPersistentGoogleSession(savedUser.email)) {
+        setIsSyncing(true);
+        refreshGoogleAccessTokenSilently(savedUser.email)
+          .then((refreshedToken) => {
+            if (refreshedToken) {
+              setGoogleAccessToken(refreshedToken);
+              return connectAndLoadGoogleSheet(refreshedToken, savedUser.email, true);
+            }
+            setIsSyncing(false);
+          })
+          .catch(() => {
+            setIsSyncing(false);
+          });
       }
     }
 
@@ -569,8 +593,9 @@ export default function App() {
   const connectAndLoadGoogleSheet = async (
     token: string,
     email?: string | null,
-    loadFromSheet: boolean = true
-  ) => {
+    loadFromSheet: boolean = true,
+    allowSilentRetry: boolean = true
+  ): Promise<string | null> => {
     setIsSyncing(true);
     try {
       const sheetInfo = await findOrCreateAttendanceSheet(token, classInfo, email);
@@ -591,6 +616,7 @@ export default function App() {
         });
         lastKnownModifiedTimeRef.current = await getSpreadsheetModifiedTime(token, sheetInfo.spreadsheetId).catch(() => null);
         isSheetLoadedRef.current = true;
+        hasUnsavedOfflineChangesRef.current = false;
         setLastSyncedAt(format(new Date(), 'HH:mm:ss'));
         toast.success('내 구글 드라이브에 출결 시트가 자동 생성되었습니다!', {
           description: `"${sheetInfo.title}" 파일에 안전하게 저장됩니다.`,
@@ -624,6 +650,7 @@ export default function App() {
           lastKnownModifiedTimeRef.current = modTime;
         }
         isSheetLoadedRef.current = true;
+        hasUnsavedOfflineChangesRef.current = false;
       } else {
         lastKnownModifiedTimeRef.current = await getSpreadsheetModifiedTime(token, sheetInfo.spreadsheetId).catch(() => null);
         isSheetLoadedRef.current = true;
@@ -632,6 +659,13 @@ export default function App() {
     } catch (error: any) {
       console.error('Google Sheets connect error:', error);
       if (error instanceof GoogleSheetsAuthError) {
+        if (allowSilentRetry && hasPersistentGoogleSession(email)) {
+          const refreshed = await refreshGoogleAccessTokenSilently(email);
+          if (refreshed) {
+            setGoogleAccessToken(refreshed);
+            return connectAndLoadGoogleSheet(refreshed, email, loadFromSheet, false);
+          }
+        }
         setGoogleAccessToken(null);
       }
       toast.error('구글 시트 연결 중 오류가 발생했습니다.', {
@@ -643,37 +677,86 @@ export default function App() {
     }
   };
 
+  // 토큰 만료 2분 전 백그라운드 자동 갱신 (Refresh Token 설정 시 앱이 열려있는 동안 끊김 방지)
+  useEffect(() => {
+    if (!user || !googleAccessToken || !hasPersistentGoogleSession(user.email)) return;
+
+    const expiresAt = getGoogleAccessTokenExpiresAt(user.email);
+    const delayMs = expiresAt ? Math.max(expiresAt - Date.now() - 2 * 60 * 1000, 10_000) : 50 * 60 * 1000;
+
+    const timer = setTimeout(async () => {
+      const refreshed = await refreshGoogleAccessTokenSilently(user.email);
+      if (refreshed) {
+        setGoogleAccessToken(refreshed);
+      }
+    }, delayMs);
+
+    return () => clearTimeout(timer);
+  }, [user, googleAccessToken]);
+
   // 데이터 변경 시 교사 개인 구글 시트 자동 저장 (2.5초 디바운스)
   useEffect(() => {
-    if (!user || !googleAccessToken || !spreadsheetId || !isSheetLoadedRef.current) return;
+    if (isInitialDataEffectRef.current) {
+      isInitialDataEffectRef.current = false;
+      return;
+    }
     if (isApplyingRemoteSyncRef.current) return;
+
+    if (!user || !spreadsheetId || !isSheetLoadedRef.current || !googleAccessToken) {
+      if (user) {
+        hasUnsavedOfflineChangesRef.current = true;
+      }
+      return;
+    }
 
     hasPendingLocalSaveRef.current = true;
     if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
     autoSaveTimerRef.current = setTimeout(async () => {
-      const validToken = getGoogleAccessToken(user.email);
+      let validToken = getGoogleAccessToken(user.email);
+      if (!validToken && hasPersistentGoogleSession(user.email)) {
+        validToken = await refreshGoogleAccessTokenSilently(user.email);
+        if (validToken) setGoogleAccessToken(validToken);
+      }
       if (!validToken) {
         hasPendingLocalSaveRef.current = false;
+        hasUnsavedOfflineChangesRef.current = true;
         setGoogleAccessToken(null);
         return;
       }
+      const payload = {
+        records,
+        students,
+        studentMemos,
+        classInfo,
+        fieldTripLimit,
+        memoQuickPresets,
+        holidaySettings,
+        neisOfficeCode,
+      };
       try {
         setIsSyncing(true);
-        await saveAllToGoogleSheet(validToken, spreadsheetId, {
-          records,
-          students,
-          studentMemos,
-          classInfo,
-          fieldTripLimit,
-          memoQuickPresets,
-          holidaySettings,
-          neisOfficeCode,
-        });
+        await saveAllToGoogleSheet(validToken, spreadsheetId, payload);
         const newModTime = await getSpreadsheetModifiedTime(validToken, spreadsheetId).catch(() => null);
         if (newModTime) lastKnownModifiedTimeRef.current = newModTime;
+        hasUnsavedOfflineChangesRef.current = false;
         setLastSyncedAt(format(new Date(), 'HH:mm:ss'));
       } catch (err) {
         if (err instanceof GoogleSheetsAuthError) {
+          const refreshed = await refreshGoogleAccessTokenSilently(user.email);
+          if (refreshed) {
+            setGoogleAccessToken(refreshed);
+            try {
+              await saveAllToGoogleSheet(refreshed, spreadsheetId, payload);
+              const newModTime = await getSpreadsheetModifiedTime(refreshed, spreadsheetId).catch(() => null);
+              if (newModTime) lastKnownModifiedTimeRef.current = newModTime;
+              hasUnsavedOfflineChangesRef.current = false;
+              setLastSyncedAt(format(new Date(), 'HH:mm:ss'));
+              return;
+            } catch (retryErr) {
+              console.error('Auto-save retry to Google Sheet failed:', retryErr);
+            }
+          }
+          hasUnsavedOfflineChangesRef.current = true;
           setGoogleAccessToken(null);
         } else {
           console.error('Auto-save to Google Sheet failed:', err);
@@ -701,7 +784,11 @@ export default function App() {
       if (forceThrottleCheck && now - lastFocusCheckRef.current < 5000) return;
       lastFocusCheckRef.current = now;
 
-      const validToken = getGoogleAccessToken(user.email);
+      let validToken = getGoogleAccessToken(user.email);
+      if (!validToken && hasPersistentGoogleSession(user.email)) {
+        validToken = await refreshGoogleAccessTokenSilently(user.email);
+        if (validToken) setGoogleAccessToken(validToken);
+      }
       if (!validToken) {
         setGoogleAccessToken(null);
         return;
@@ -732,7 +819,12 @@ export default function App() {
       } catch (err) {
         setIsSyncing(false);
         if (err instanceof GoogleSheetsAuthError) {
-          setGoogleAccessToken(null);
+          const refreshed = await refreshGoogleAccessTokenSilently(user.email);
+          if (refreshed) {
+            setGoogleAccessToken(refreshed);
+          } else {
+            setGoogleAccessToken(null);
+          }
         }
       }
     };
@@ -809,6 +901,13 @@ export default function App() {
     if (existing) {
       return { token: existing, email: user?.email };
     }
+    if (user && hasPersistentGoogleSession(user.email)) {
+      const refreshed = await refreshGoogleAccessTokenSilently(user.email);
+      if (refreshed) {
+        setGoogleAccessToken(refreshed);
+        return { token: refreshed, email: user.email };
+      }
+    }
     try {
       const { accessToken, user: googleUser } = await signInWithGoogleGis(
         user ? '' : 'select_account',
@@ -867,6 +966,7 @@ export default function App() {
       isSheetLoadedRef.current = true;
       lastKnownModifiedTimeRef.current = await getSpreadsheetModifiedTime(authRes.token, sid).catch(() => null);
       hasPendingLocalSaveRef.current = false;
+      hasUnsavedOfflineChangesRef.current = false;
       setLastSyncedAt(format(new Date(), 'HH:mm:ss'));
       toast.dismiss(notification);
       toast.success('내 구글 시트에 저장 완료!', {
@@ -2224,7 +2324,7 @@ export default function App() {
               <div className="flex items-center gap-1 flex-shrink-0">
                 <button 
                   onClick={() => {
-                    if (!googleAccessToken && !isSheetLoadedRef.current) {
+                    if (!googleAccessToken && !isSheetLoadedRef.current && !hasUnsavedOfflineChangesRef.current) {
                       handleLoadFromGoogleSheet();
                     } else {
                       handleSyncToCloud();

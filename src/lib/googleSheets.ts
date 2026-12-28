@@ -58,10 +58,11 @@ interface StoredToken {
   email?: string;
 }
 
-export function saveGoogleAccessToken(token: string, email?: string | null, expiresInSec?: number): void {
+export function saveGoogleAccessToken(token: string, email?: string | null, expiresInSec?: number | string): void {
   try {
-    const ttlMs = expiresInSec && expiresInSec > 180
-      ? (expiresInSec - 120) * 1000
+    const parsedSec = Number(expiresInSec);
+    const ttlMs = Number.isFinite(parsedSec) && parsedSec > 180
+      ? (parsedSec - 120) * 1000
       : 55 * 60 * 1000;
     const payload: StoredToken = {
       token,
@@ -89,6 +90,19 @@ export function getGoogleAccessToken(expectedEmail?: string | null): string | nu
       return null;
     }
     return parsed.token;
+  } catch {
+    return null;
+  }
+}
+
+export function getGoogleAccessTokenExpiresAt(expectedEmail?: string | null): number | null {
+  try {
+    const raw = localStorage.getItem(TOKEN_STORAGE_KEY) || sessionStorage.getItem(TOKEN_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredToken;
+    if (!parsed.token || typeof parsed.expiresAt !== 'number') return null;
+    if (expectedEmail && parsed.email && parsed.email !== expectedEmail) return null;
+    return parsed.expiresAt;
   } catch {
     return null;
   }
