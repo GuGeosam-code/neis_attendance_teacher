@@ -2650,8 +2650,8 @@ export default function App() {
                 selectingStatus && "opacity-0 pointer-events-none"
               )}>
                 <tr className="text-slate-500">
-                  <th className="sticky left-0 py-2 sm:py-3 px-0.5 sm:px-4 text-center text-[9px] sm:text-[11px] font-bold uppercase tracking-wider w-8 sm:w-12 bg-slate-50 border-b border-slate-200 whitespace-nowrap shadow-[1px_0_0_0_rgba(0,0,0,0.05)] z-[65]">번호</th>
-                  <th className="sticky left-8 sm:left-12 py-2 sm:py-3 px-1 sm:px-4 text-center text-[9px] sm:text-[11px] font-bold uppercase tracking-wider w-11 sm:w-20 bg-slate-50 border-b border-slate-200 whitespace-nowrap shadow-[1px_0_0_0_rgba(0,0,0,0.05)] z-[65]">이름</th>
+                  <th className="sticky left-0 py-2 sm:py-3 px-0.5 sm:px-4 text-center text-[9px] sm:text-[11px] font-bold uppercase tracking-wider w-[28px] min-w-[28px] max-w-[28px] sm:w-[48px] sm:min-w-[48px] sm:max-w-[48px] bg-slate-50 border-b border-slate-200 whitespace-nowrap shadow-[1px_0_0_0_rgba(0,0,0,0.05)] z-[65]">번호</th>
+                  <th className="sticky left-[28px] sm:left-[48px] py-2 sm:py-3 px-1 sm:px-4 text-center text-[9px] sm:text-[11px] font-bold uppercase tracking-wider w-14 sm:w-20 bg-slate-50 border-b border-slate-200 whitespace-nowrap shadow-[1px_0_0_0_rgba(0,0,0,0.05)] z-[65]">이름</th>
                   {weekDays.map((day) => {
                     const holidayName = getHolidayName(day);
                     const isHoliday = Boolean(holidayName);
@@ -2748,9 +2748,9 @@ export default function App() {
 
                   return (
                     <tr key={student.id} className="hover:bg-slate-50/50 transition-colors group">
-                      <td className="sticky left-0 py-1 px-1 sm:px-4 text-[10px] sm:text-sm font-mono text-slate-400 border-b border-slate-100 whitespace-nowrap bg-white z-20 group-hover:bg-slate-50 shadow-[1px_0_0_0_rgba(0,0,0,0.05)] text-center">{student.id}</td>
-                      <td className="sticky left-8 sm:left-12 py-1 px-1 sm:px-3 text-[10px] sm:text-sm font-bold text-slate-700 border-b border-slate-100 whitespace-nowrap bg-white z-20 group-hover:bg-slate-50 shadow-[1px_0_0_0_rgba(0,0,0,0.05)]">
-                        <div className="flex items-center justify-center gap-1">
+                      <td className="sticky left-0 py-1 px-0.5 sm:px-4 w-[28px] min-w-[28px] max-w-[28px] sm:w-[48px] sm:min-w-[48px] sm:max-w-[48px] text-[10px] sm:text-sm font-mono text-slate-400 border-b border-slate-100 whitespace-nowrap bg-white z-20 group-hover:bg-slate-50 shadow-[1px_0_0_0_rgba(0,0,0,0.05)] text-center">{student.id}</td>
+                      <td className="sticky left-[28px] sm:left-[48px] py-1 px-1 sm:px-3 text-[10px] sm:text-sm font-bold text-slate-700 border-b border-slate-100 whitespace-nowrap bg-white z-20 group-hover:bg-slate-50 shadow-[1px_0_0_0_rgba(0,0,0,0.05)]">
+                        <div className="flex items-center justify-center gap-0.5 sm:gap-1">
                           <button 
                             onClick={() => {
                               setSelectedStudentHistory(student.id);
@@ -2759,7 +2759,7 @@ export default function App() {
                             className="hover:text-indigo-600 hover:underline transition-all flex items-center gap-0.5 group/name whitespace-nowrap cursor-pointer"
                           >
                             <span>{student.name}</span>
-                            <History size={8} className="opacity-0 group-hover/name:opacity-100 text-indigo-400 transition-opacity flex-shrink-0" />
+                            <History size={8} className="hidden sm:inline-block opacity-0 group-hover/name:opacity-100 text-indigo-400 transition-opacity flex-shrink-0" />
                           </button>
                           <button
                             onClick={(e) => {
@@ -2768,13 +2768,13 @@ export default function App() {
                             }}
                             title={studentMemos[student.id] ? `메모: ${studentMemos[student.id]}` : `${student.name} 출결 메모 입력`}
                             className={cn(
-                              "p-1 rounded-md transition-all flex-shrink-0 cursor-pointer border",
+                              "p-0.5 sm:p-1 rounded-md transition-all flex-shrink-0 cursor-pointer border",
                               studentMemos[student.id]
                                 ? "text-white bg-rose-500 hover:bg-rose-600 border-rose-600 shadow-sm"
                                 : "text-slate-500 bg-slate-100 hover:bg-rose-50 hover:text-rose-600 border-slate-200 hover:border-rose-300"
                             )}
                           >
-                            <StickyNote size={12} className="sm:w-3.5 sm:h-3.5" />
+                            <StickyNote size={11} className="sm:w-3.5 sm:h-3.5" />
                           </button>
                         </div>
                       </td>
