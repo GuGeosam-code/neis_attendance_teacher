@@ -63,7 +63,9 @@ import {
   StickyNote,
   FileSpreadsheet,
   Sparkles,
-  Search
+  Search,
+  Lock,
+  Unlock
 } from 'lucide-react';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -287,6 +289,8 @@ export default function App() {
   const [onboardingStep, setOnboardingStep] = useState<1 | 2 | 3>(1);
   const [onboardingBulkNames, setOnboardingBulkNames] = useState<string>('');
   const [isStudentManagementOpen, setIsStudentManagementOpen] = useState(false);
+  const [draftStudents, setDraftStudents] = useState<Student[]>([]);
+  const [isStudentEditUnlocked, setIsStudentEditUnlocked] = useState(false);
   const [isClassInfoModalOpen, setIsClassInfoModalOpen] = useState(false);
   const [isNeisModalOpen, setIsNeisModalOpen] = useState(false);
   const [isFieldTripModalOpen, setIsFieldTripModalOpen] = useState(false);
@@ -896,23 +900,58 @@ export default function App() {
     setShowInstallButton(false);
   };
 
-  const handleUpdateStudent = (id: number, name: string) => {
-    const newList = students.map(s => s.id === id ? { ...s, name } : s);
-    setStudents(newList);
+  const countStudentAttendanceRecords = (studentId: number) => {
+    const prefix = `${studentId}-`;
+    return Object.entries(records).filter(
+      ([key, val]) => key.startsWith(prefix) && val && (val as AttendanceRecordValue).status !== 'attendance'
+    ).length;
+  };
+
+  const openStudentManagementModal = () => {
+    setDraftStudents(students.map(s => ({ ...s })));
+    setIsStudentEditUnlocked(false);
+    setIsBulkAddOpen(false);
+    setBulkInput('');
+    setIsStudentManagementOpen(true);
+  };
+
+  const closeStudentManagementModal = () => {
+    setIsStudentManagementOpen(false);
+    setIsStudentEditUnlocked(false);
+    setIsBulkAddOpen(false);
+    setBulkInput('');
+  };
+
+  const handleUpdateStudent = (index: number, name: string) => {
+    if (!isStudentEditUnlocked) return;
+    setDraftStudents(prev => prev.map((s, idx) => idx === index ? { ...s, name } : s));
+  };
+
+  const handleUpdateStudentId = (index: number, newId: number) => {
+    if (!isStudentEditUnlocked) return;
+    setDraftStudents(prev => prev.map((s, idx) => idx === index ? { ...s, id: newId } : s));
   };
 
   const handleAddStudent = () => {
-    const maxId = students.length > 0 ? Math.max(...students.map(s => s.id)) : 0;
-    const newList = [...students, { id: maxId + 1, name: '새 학생' }];
-    setStudents(newList);
+    if (!isStudentEditUnlocked) return;
+    const maxId = draftStudents.length > 0 ? Math.max(...draftStudents.map(s => s.id)) : 0;
+    setDraftStudents(prev => [...prev, { id: maxId + 1, name: '새 학생' }]);
   };
 
-  const handleRemoveStudent = (id: number) => {
-    const newList = students.filter(s => s.id !== id);
-    setStudents(newList);
+  const handleRemoveStudent = (index: number) => {
+    if (!isStudentEditUnlocked) return;
+    const target = draftStudents[index];
+    if (!target) return;
+    const recCount = countStudentAttendanceRecords(target.id);
+    const confirmMsg = recCount > 0
+      ? `⚠️ ${target.id}번 ${target.name} 학생은 기존 출결 기록이 ${recCount}건 있습니다.\n정말 명단에서 삭제할까요? (하단 [저장하기]를 누르기 전까지는 취소할 수 있습니다.)`
+      : `${target.id}번 ${target.name} 학생을 명단에서 삭제할까요?`;
+    if (!window.confirm(confirmMsg)) return;
+    setDraftStudents(prev => prev.filter((_, idx) => idx !== index));
   };
 
   const handleBulkAdd = () => {
+    if (!isStudentEditUnlocked) return;
     if (!bulkInput.trim()) {
       toast.error('내용을 입력해주세요.');
       return;
@@ -927,21 +966,43 @@ export default function App() {
       return;
     }
 
-    // Sequence from 1
+    if (!window.confirm(`현재 명단(${draftStudents.length}명)을 새 명단(${nameList.length}명)으로 전체 교체할까요?\n(하단 [저장하기]를 누르기 전까지는 취소할 수 있습니다.)`)) {
+      return;
+    }
+
     const newList = nameList.map((name, index) => ({
       id: index + 1,
       name: name
     }));
 
-    setStudents(newList);
+    setDraftStudents(newList);
     setBulkInput('');
     setIsBulkAddOpen(false);
-    toast.success(`${nameList.length}명의 학생이 새로 등록되었습니다 (순서대로 번호 부여).`);
+    toast.info(`${nameList.length}명으로 임시 교체되었습니다. 하단 [저장하기]를 눌러 확정해 주세요.`);
   };
 
   const handleSaveStudents = async () => {
+    if (draftStudents.length === 0) {
+      toast.error('최소 1명 이상의 학생이 필요합니다.');
+      return;
+    }
+    const idSet = new Set<number>();
+    for (const st of draftStudents) {
+      if (!st.id || st.id <= 0 || isNaN(st.id)) {
+        toast.error('학생 번호는 1 이상의 숫자여야 합니다.');
+        return;
+      }
+      if (idSet.has(st.id)) {
+        toast.error(`중복된 번호(${st.id}번)가 있습니다. 번호를 확인해 주세요.`);
+        return;
+      }
+      idSet.add(st.id);
+    }
+
+    const cleaned = draftStudents.map(s => ({ id: s.id, name: s.name.trim() || `${s.id}번 학생` }));
+    setStudents(cleaned);
     try {
-      localStorage.setItem('attendance_students_v2', JSON.stringify(encryptStudentList(students)));
+      localStorage.setItem('attendance_students_v2', JSON.stringify(encryptStudentList(cleaned)));
     } catch (e) {
       console.error('Failed to save students locally:', e);
     }
@@ -951,7 +1012,7 @@ export default function App() {
         ? '학생 명단이 저장되었습니다. (내 구글 시트에 자동 반영됩니다)'
         : '학생 명단이 기기에 암호화 저장되었습니다. (구글 시트 연동 시 시트에도 저장됩니다)'
     );
-    setIsStudentManagementOpen(false);
+    closeStudentManagementModal();
   };
 
   const handleSaveClassInfo = async (newGrade: number, newClass: number, newOfficeCode: string) => {
@@ -2702,7 +2763,7 @@ export default function App() {
               <div className="max-w-[1200px] mx-auto">
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-6">
                   <div 
-                    onClick={() => setIsStudentManagementOpen(true)}
+                    onClick={openStudentManagementModal}
                     className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm transition-all hover:shadow-md cursor-pointer hover:border-indigo-300 group"
                   >
                     <div className="flex items-center justify-between mb-2 text-slate-400">
@@ -4232,21 +4293,63 @@ export default function App() {
             animate={{ opacity: 1, scale: 1 }}
             className="bg-white rounded-[32px] shadow-2xl w-full max-w-lg flex flex-col max-h-[85vh] overflow-hidden"
           >
-            <div className="p-6 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
-              <div className="flex items-center gap-4">
-                <div className="w-12 h-12 bg-indigo-600 rounded-2xl flex items-center justify-center text-white shadow-lg shadow-indigo-200">
-                  <Users size={24} />
+            <div className="p-5 sm:p-6 border-b border-slate-100 flex items-center justify-between bg-slate-50/50 gap-3">
+              <div className="flex items-center gap-3.5">
+                <div className="w-11 h-11 bg-indigo-600 rounded-2xl flex items-center justify-center text-white shadow-lg shadow-indigo-200 flex-shrink-0">
+                  <Users size={22} />
                 </div>
                 <div>
-                  <h3 className="font-black text-slate-800 text-xl tracking-tight">학생 명단 관리</h3>
-                  <p className="text-[10px] sm:text-xs text-slate-500 font-medium">번호와 이름을 수정하면 자동으로 출결부와 연동됩니다.</p>
+                  <h3 className="font-black text-slate-800 text-lg sm:text-xl tracking-tight">학생 명단 관리</h3>
+                  <p className="text-[10px] sm:text-xs text-slate-500 font-medium">
+                    {isStudentEditUnlocked
+                      ? '수정 모드 활성화됨 · 하단 [저장하기]를 눌러야 반영됩니다.'
+                      : '실수 방지를 위해 잠겨 있습니다. 수정하려면 잠금을 해제하세요.'}
+                  </p>
                 </div>
               </div>
               <button 
-                onClick={() => setIsStudentManagementOpen(false)}
-                className="p-2 hover:bg-slate-200 rounded-full transition-colors text-slate-400"
+                onClick={closeStudentManagementModal}
+                className="p-2 hover:bg-slate-200 rounded-full transition-colors text-slate-400 cursor-pointer"
               >
-                <X size={24} />
+                <X size={22} />
+              </button>
+            </div>
+
+            {/* Edit Lock Toggle Bar */}
+            <div className={cn(
+              "px-6 py-3 border-b flex items-center justify-between gap-2 text-xs",
+              isStudentEditUnlocked
+                ? "bg-amber-50/80 border-amber-200 text-amber-900"
+                : "bg-slate-50 border-slate-200/80 text-slate-600"
+            )}>
+              <div className="flex items-center gap-2 font-bold">
+                {isStudentEditUnlocked ? (
+                  <>
+                    <Unlock size={14} className="text-amber-600" />
+                    <span>편집 잠금 해제됨 (총 {draftStudents.length}명)</span>
+                  </>
+                ) : (
+                  <>
+                    <Lock size={14} className="text-slate-500" />
+                    <span>읽기 전용 잠금 상태 (총 {draftStudents.length}명)</span>
+                  </>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsStudentEditUnlocked(prev => !prev);
+                  if (isStudentEditUnlocked) setIsBulkAddOpen(false);
+                }}
+                className={cn(
+                  "px-3 py-1.5 rounded-xl font-black text-[11px] flex items-center gap-1.5 transition-all cursor-pointer",
+                  isStudentEditUnlocked
+                    ? "bg-white border border-amber-300 text-amber-800 hover:bg-amber-100"
+                    : "bg-indigo-600 text-white hover:bg-indigo-700 shadow-sm"
+                )}
+              >
+                {isStudentEditUnlocked ? <Lock size={12} /> : <Unlock size={12} />}
+                <span>{isStudentEditUnlocked ? '다시 잠그기' : '수정 잠금 해제'}</span>
               </button>
             </div>
 
@@ -4258,124 +4361,154 @@ export default function App() {
               </div>
               
               <div className="space-y-3">
-                {students.map((student, index) => (
+                {draftStudents.map((student, index) => (
                   <div key={index} className="grid grid-cols-[3rem_1fr_3rem] gap-2 items-center group">
                     <input 
                       type="number"
                       value={student.id}
-                      onChange={(e) => {
-                        const newId = Number(e.target.value);
-                        const newList = students.map(s => s.id === student.id ? { ...s, id: newId } : s);
-                        setStudents(newList);
-                      }}
-                      className="w-full h-12 flex items-center justify-center bg-slate-50 border border-slate-200 rounded-2xl font-mono text-sm text-slate-500 font-bold text-center focus:ring-2 focus:ring-indigo-500 focus:outline-none transition-all"
+                      disabled={!isStudentEditUnlocked}
+                      onChange={(e) => handleUpdateStudentId(index, Number(e.target.value))}
+                      className={cn(
+                        "w-full h-11 flex items-center justify-center border rounded-2xl font-mono text-sm font-bold text-center transition-all",
+                        isStudentEditUnlocked
+                          ? "bg-white border-slate-300 text-slate-700 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                          : "bg-slate-100/80 border-slate-200 text-slate-400 cursor-not-allowed"
+                      )}
                     />
                     <div className="relative">
                       <input 
                         type="text"
                         value={student.name}
-                        onChange={(e) => handleUpdateStudent(student.id, e.target.value)}
-                        className="w-full h-12 px-5 bg-slate-50 border border-slate-200 rounded-2xl focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-all font-bold text-slate-700"
+                        disabled={!isStudentEditUnlocked}
+                        onChange={(e) => handleUpdateStudent(index, e.target.value)}
+                        className={cn(
+                          "w-full h-11 px-4 border rounded-2xl transition-all font-bold text-sm",
+                          isStudentEditUnlocked
+                            ? "bg-white border-slate-300 text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
+                            : "bg-slate-100/80 border-slate-200 text-slate-600 cursor-not-allowed"
+                        )}
                         placeholder="이름 입력"
                       />
                     </div>
                     <button 
-                      onClick={() => handleRemoveStudent(student.id)}
-                      className="w-12 h-12 flex items-center justify-center text-slate-300 hover:text-red-500 hover:bg-red-50 rounded-2xl transition-all"
+                      type="button"
+                      disabled={!isStudentEditUnlocked}
+                      onClick={() => handleRemoveStudent(index)}
+                      title={isStudentEditUnlocked ? '학생 삭제 (확인 후 삭제)' : '수정 잠금을 해제해야 삭제할 수 있습니다'}
+                      className={cn(
+                        "w-11 h-11 flex items-center justify-center rounded-2xl transition-all",
+                        isStudentEditUnlocked
+                          ? "text-slate-400 hover:text-red-500 hover:bg-red-50 cursor-pointer"
+                          : "text-slate-200 cursor-not-allowed"
+                      )}
                     >
-                      <Trash2 size={20} />
+                      <Trash2 size={18} />
                     </button>
                   </div>
                 ))}
               </div>
 
-              <div className="flex gap-2 mt-2">
-                <button 
-                  onClick={handleAddStudent}
-                  className="flex-1 py-3.5 border-2 border-dashed border-slate-200 rounded-2xl flex items-center justify-center gap-2 text-slate-500 hover:text-indigo-600 hover:border-indigo-400 hover:bg-indigo-50/50 transition-all font-black text-xs"
-                >
-                  <Plus size={16} />
-                  <span>한 명씩 추가</span>
-                </button>
-                <button 
-                  onClick={() => setIsBulkAddOpen(!isBulkAddOpen)}
-                  className={`flex-1 py-3.5 border-2 border-dashed rounded-2xl flex items-center justify-center gap-2 transition-all font-black text-xs ${
-                    isBulkAddOpen 
-                      ? 'border-indigo-600 bg-indigo-50 text-indigo-600' 
-                      : 'border-slate-200 text-slate-500 hover:text-indigo-600 hover:border-indigo-400 hover:bg-indigo-50/50'
-                  }`}
-                >
-                  <ClipboardList size={16} />
-                  <span>명단 일괄 입력</span>
-                </button>
-                <button 
-                  onClick={() => {
-                    setStudents(STUDENTS);
-                    toast.success('기본 명단(25명)으로 초기화되었습니다.');
-                  }}
-                  className="py-3.5 px-3 border-2 border-dashed border-slate-200 rounded-2xl flex items-center justify-center gap-1.5 text-slate-500 hover:text-emerald-600 hover:border-emerald-400 hover:bg-emerald-50/50 transition-all font-black text-xs"
-                  title="기본 25명 명단으로 초기화"
-                >
-                  <RotateCcw size={16} />
-                  <span>기본 25명 불러오기</span>
-                </button>
-              </div>
+              {isStudentEditUnlocked && (
+                <>
+                  <div className="flex gap-2 mt-2">
+                    <button 
+                      type="button"
+                      onClick={handleAddStudent}
+                      className="flex-1 py-3.5 border-2 border-dashed border-slate-200 rounded-2xl flex items-center justify-center gap-2 text-slate-500 hover:text-indigo-600 hover:border-indigo-400 hover:bg-indigo-50/50 transition-all font-black text-xs cursor-pointer"
+                    >
+                      <Plus size={16} />
+                      <span>한 명씩 추가</span>
+                    </button>
+                    <button 
+                      type="button"
+                      onClick={() => setIsBulkAddOpen(!isBulkAddOpen)}
+                      className={`flex-1 py-3.5 border-2 border-dashed rounded-2xl flex items-center justify-center gap-2 transition-all font-black text-xs cursor-pointer ${
+                        isBulkAddOpen 
+                          ? 'border-indigo-600 bg-indigo-50 text-indigo-600' 
+                          : 'border-slate-200 text-slate-500 hover:text-indigo-600 hover:border-indigo-400 hover:bg-indigo-50/50'
+                      }`}
+                    >
+                      <ClipboardList size={16} />
+                      <span>명단 일괄 입력</span>
+                    </button>
+                    <button 
+                      type="button"
+                      onClick={() => {
+                        if (!window.confirm(`현재 명단(${draftStudents.length}명)을 기본 25명(1번~25번 학생)으로 초기화할까요?\n(하단 [저장하기]를 누르기 전까지는 취소할 수 있습니다.)`)) return;
+                        setDraftStudents(STUDENTS.map(s => ({ ...s })));
+                        toast.info('기본 25명으로 임시 초기화되었습니다. 하단 [저장하기]를 눌러 확정해 주세요.');
+                      }}
+                      className="py-3.5 px-3 border-2 border-dashed border-slate-200 rounded-2xl flex items-center justify-center gap-1.5 text-slate-500 hover:text-rose-600 hover:border-rose-300 hover:bg-rose-50/50 transition-all font-black text-xs cursor-pointer"
+                      title="기본 25명 명단으로 초기화"
+                    >
+                      <RotateCcw size={16} />
+                      <span>기본 25명</span>
+                    </button>
+                  </div>
 
-              {isBulkAddOpen && (
-                <motion.div 
-                  initial={{ opacity: 0, y: -10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className="p-5 bg-indigo-50/50 border border-indigo-100 rounded-2xl space-y-3"
-                >
-                  <div className="flex items-center justify-between">
-                    <h4 className="text-xs font-black text-indigo-600 uppercase tracking-widest">일괄 입력 (콤마나 줄바꿈으로 구분)</h4>
-                    <span className="text-[10px] text-indigo-500 font-bold">입력된 순서대로 번호가 부여됩니다</span>
-                  </div>
-                  <textarea 
-                    value={bulkInput}
-                    onChange={(e) => setBulkInput(e.target.value)}
-                    placeholder="여기에 이름을 입력하세요..."
-                    className="w-full h-32 p-4 bg-white border border-indigo-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none font-bold text-slate-700 text-sm resize-none"
-                  />
-                  <div className="flex gap-2">
-                    <button 
-                      onClick={() => setIsBulkAddOpen(false)}
-                      className="flex-1 py-3 bg-white border border-slate-200 text-slate-500 rounded-xl font-bold text-xs hover:bg-slate-50"
+                  {isBulkAddOpen && (
+                    <motion.div 
+                      initial={{ opacity: 0, y: -10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      className="p-5 bg-indigo-50/50 border border-indigo-100 rounded-2xl space-y-3"
                     >
-                      취소
-                    </button>
-                    <button 
-                      onClick={handleBulkAdd}
-                      className="flex-[2] py-3 bg-indigo-600 text-white rounded-xl font-bold text-xs hover:bg-indigo-700 shadow-md shadow-indigo-100"
-                    >
-                      명단 전체 교체
-                    </button>
-                  </div>
-                </motion.div>
+                      <div className="flex items-center justify-between">
+                        <h4 className="text-xs font-black text-indigo-600 uppercase tracking-widest">일괄 입력 (콤마나 줄바꿈으로 구분)</h4>
+                        <span className="text-[10px] text-indigo-500 font-bold">입력된 순서대로 번호가 부여됩니다</span>
+                      </div>
+                      <textarea 
+                        value={bulkInput}
+                        onChange={(e) => setBulkInput(e.target.value)}
+                        placeholder="여기에 이름을 입력하세요..."
+                        className="w-full h-32 p-4 bg-white border border-indigo-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none font-bold text-slate-700 text-sm resize-none"
+                      />
+                      <div className="flex gap-2">
+                        <button 
+                          type="button"
+                          onClick={() => setIsBulkAddOpen(false)}
+                          className="flex-1 py-3 bg-white border border-slate-200 text-slate-500 rounded-xl font-bold text-xs hover:bg-slate-50 cursor-pointer"
+                        >
+                          취소
+                        </button>
+                        <button 
+                          type="button"
+                          onClick={handleBulkAdd}
+                          className="flex-[2] py-3 bg-indigo-600 text-white rounded-xl font-bold text-xs hover:bg-indigo-700 shadow-md shadow-indigo-100 cursor-pointer"
+                        >
+                          명단 전체 교체
+                        </button>
+                      </div>
+                    </motion.div>
+                  )}
+                </>
               )}
               
               <div className="bg-amber-50 border border-amber-100 p-4 rounded-2xl flex gap-3">
                 <AlertCircle size={18} className="text-amber-500 flex-shrink-0 mt-0.5" />
                 <p className="text-[10px] leading-relaxed text-amber-700 font-medium">
-                  <strong>주의:</strong> 번호를 변경하면 해당 번호로 기록된 기존 출결 데이터가 보이지 않게 될 수 있습니다. 가급적 학생의 번호를 신중하게 관리해주세요.
+                  <strong>안전장치 안내:</strong> 하단 <strong>[명단 저장하기]</strong>를 누르기 전까지는 실제 출결부나 구글 시트에 반영되지 않습니다. 잘못 고쳤다면 <strong>[취소]</strong>를 눌러 원래 명단으로 되돌릴 수 있습니다.
                 </p>
               </div>
             </div>
 
-            <div className="p-6 bg-slate-100/50 border-t border-slate-100 flex gap-3">
+            <div className="p-5 sm:p-6 bg-slate-100/50 border-t border-slate-100 flex gap-3">
               <button 
-                onClick={() => setIsStudentManagementOpen(false)}
-                className="flex-1 py-4 bg-white border border-slate-200 text-slate-600 rounded-2xl font-black text-sm hover:bg-slate-50 transition-all"
+                type="button"
+                onClick={closeStudentManagementModal}
+                className="flex-1 py-3.5 bg-white border border-slate-200 text-slate-600 rounded-2xl font-black text-sm hover:bg-slate-50 transition-all cursor-pointer"
               >
-                취소
+                {isStudentEditUnlocked ? '취소 (되돌리기)' : '닫기'}
               </button>
-              <button 
-                onClick={handleSaveStudents}
-                className="flex-[1.5] py-4 bg-indigo-600 text-white rounded-2xl font-black text-sm shadow-xl shadow-indigo-100 hover:bg-indigo-700 transition-all flex items-center justify-center gap-2"
-              >
-                <Save size={20} />
-                <span>Cloud에 저장하기</span>
-              </button>
+              {isStudentEditUnlocked && (
+                <button 
+                  type="button"
+                  onClick={handleSaveStudents}
+                  className="flex-[1.5] py-3.5 bg-indigo-600 text-white rounded-2xl font-black text-sm shadow-xl shadow-indigo-100 hover:bg-indigo-700 transition-all flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Save size={18} />
+                  <span>명단 저장하기</span>
+                </button>
+              )}
             </div>
           </motion.div>
         </div>
@@ -4388,6 +4521,16 @@ export default function App() {
             onClick={() => setIsManageMenuOpen(false)}
           />
           <div className="fixed top-16 sm:top-20 right-4 sm:right-8 z-[200] w-60 bg-white rounded-2xl shadow-2xl border border-slate-200/90 py-1.5 animate-in fade-in zoom-in-95 duration-150">
+            <button
+              onClick={() => {
+                setIsManageMenuOpen(false);
+                openStudentManagementModal();
+              }}
+              className="w-full px-4 py-2.5 text-left text-xs font-bold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 transition-colors cursor-pointer"
+            >
+              <Users size={15} className="text-indigo-500" />
+              <span>학생 명단 관리</span>
+            </button>
             <button
               onClick={() => {
                 setIsManageMenuOpen(false);
@@ -5732,9 +5875,12 @@ export default function App() {
                         .map((n) => n.trim())
                         .filter((n) => n.length > 0);
                       if (names.length > 0) {
-                        setStudents(names.map((name, idx) => ({ id: idx + 1, name })));
-                        toast.success(`${names.length}명의 학생 명단이 등록되었습니다.`);
-                        setOnboardingBulkNames('');
+                        const hasExistingCustomNames = students.some((s, idx) => s.name !== `${idx + 1}번 학생`);
+                        if (!hasExistingCustomNames || window.confirm(`기존 학생 명단(${students.length}명)을 새로 입력한 ${names.length}명으로 교체할까요?`)) {
+                          setStudents(names.map((name, idx) => ({ id: idx + 1, name })));
+                          toast.success(`${names.length}명의 학생 명단이 등록되었습니다.`);
+                          setOnboardingBulkNames('');
+                        }
                       }
                     }
                     setOnboardingStep((prev) => (prev === 1 ? 2 : 3));
