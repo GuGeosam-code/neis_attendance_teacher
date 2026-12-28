@@ -58,15 +58,18 @@ interface StoredToken {
   email?: string;
 }
 
-export function saveGoogleAccessToken(token: string, email?: string | null): void {
+export function saveGoogleAccessToken(token: string, email?: string | null, expiresInSec?: number): void {
   try {
+    const ttlMs = expiresInSec && expiresInSec > 180
+      ? (expiresInSec - 120) * 1000
+      : 55 * 60 * 1000;
     const payload: StoredToken = {
       token,
-      // Google OAuth access tokens last 3600s; refresh proactively after 50 min
-      expiresAt: Date.now() + 50 * 60 * 1000,
+      expiresAt: Date.now() + ttlMs,
       email: email || undefined,
     };
-    sessionStorage.setItem(TOKEN_STORAGE_KEY, JSON.stringify(payload));
+    localStorage.setItem(TOKEN_STORAGE_KEY, JSON.stringify(payload));
+    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
   } catch (e) {
     console.warn('Failed to store Google access token:', e);
   }
@@ -74,10 +77,11 @@ export function saveGoogleAccessToken(token: string, email?: string | null): voi
 
 export function getGoogleAccessToken(expectedEmail?: string | null): string | null {
   try {
-    const raw = sessionStorage.getItem(TOKEN_STORAGE_KEY);
+    const raw = localStorage.getItem(TOKEN_STORAGE_KEY) || sessionStorage.getItem(TOKEN_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StoredToken;
     if (!parsed.token || Date.now() >= parsed.expiresAt) {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
       sessionStorage.removeItem(TOKEN_STORAGE_KEY);
       return null;
     }
@@ -92,6 +96,7 @@ export function getGoogleAccessToken(expectedEmail?: string | null): string | nu
 
 export function clearGoogleAccessToken(): void {
   try {
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
     sessionStorage.removeItem(TOKEN_STORAGE_KEY);
   } catch {
     // ignore

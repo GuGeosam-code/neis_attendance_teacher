@@ -25,14 +25,16 @@ declare global {
           initTokenClient: (config: {
             client_id: string;
             scope: string;
+            hint?: string;
             callback: (response: {
               access_token?: string;
+              expires_in?: number;
               error?: string;
               error_description?: string;
             }) => void;
             error_callback?: (err: { type?: string; message?: string }) => void;
           }) => {
-            requestAccessToken: (overrideConfig?: { prompt?: string }) => void;
+            requestAccessToken: (overrideConfig?: { prompt?: string; hint?: string }) => void;
           };
           revoke?: (token: string, done?: () => void) => void;
         };
@@ -113,7 +115,8 @@ async function fetchGoogleUserProfile(accessToken: string): Promise<GoogleUserPr
 }
 
 export async function signInWithGoogleGis(
-  promptMode: '' | 'consent' | 'select_account' = 'select_account'
+  promptMode: '' | 'consent' | 'select_account' = 'select_account',
+  hintEmail?: string | null
 ): Promise<{ accessToken: string; user: GoogleUserProfile }> {
   const clientId = getGoogleClientId();
   if (!clientId) {
@@ -122,7 +125,7 @@ export async function signInWithGoogleGis(
 
   await waitForGoogleGis();
 
-  const accessToken = await new Promise<string>((resolve, reject) => {
+  const tokenResp = await new Promise<{ accessToken: string; expiresIn?: number }>((resolve, reject) => {
     const tokenClient = window.google!.accounts!.oauth2!.initTokenClient({
       client_id: clientId,
       scope: [
@@ -130,6 +133,7 @@ export async function signInWithGoogleGis(
         'https://www.googleapis.com/auth/userinfo.email',
         'https://www.googleapis.com/auth/userinfo.profile',
       ].join(' '),
+      ...(hintEmail ? { hint: hintEmail } : {}),
       callback: (resp) => {
         if (resp.error) {
           reject(new Error(resp.error_description || resp.error));
@@ -139,7 +143,7 @@ export async function signInWithGoogleGis(
           reject(new Error('구글 인증 토큰을 받지 못했습니다.'));
           return;
         }
-        resolve(resp.access_token);
+        resolve({ accessToken: resp.access_token, expiresIn: resp.expires_in });
       },
       error_callback: (err) => {
         if (err?.type === 'popup_closed') {
@@ -150,13 +154,16 @@ export async function signInWithGoogleGis(
       },
     });
 
-    tokenClient.requestAccessToken({ prompt: promptMode });
+    tokenClient.requestAccessToken({
+      prompt: promptMode,
+      ...(hintEmail ? { hint: hintEmail } : {}),
+    });
   });
 
-  const user = await fetchGoogleUserProfile(accessToken);
-  saveGoogleAccessToken(accessToken, user.email);
+  const user = await fetchGoogleUserProfile(tokenResp.accessToken);
+  saveGoogleAccessToken(tokenResp.accessToken, user.email, tokenResp.expiresIn);
   saveStoredGoogleUser(user);
-  return { accessToken, user };
+  return { accessToken: tokenResp.accessToken, user };
 }
 
 export function signOutGoogleGis(accessToken?: string | null): void {

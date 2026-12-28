@@ -810,7 +810,10 @@ export default function App() {
       return { token: existing, email: user?.email };
     }
     try {
-      const { accessToken, user: googleUser } = await signInWithGoogleGis(user ? '' : 'select_account');
+      const { accessToken, user: googleUser } = await signInWithGoogleGis(
+        user ? '' : 'select_account',
+        user?.email
+      );
       setUser(googleUser);
       setGoogleAccessToken(accessToken);
       return { token: accessToken, email: googleUser.email };
@@ -2220,7 +2223,13 @@ export default function App() {
             {user && (
               <div className="flex items-center gap-1 flex-shrink-0">
                 <button 
-                  onClick={() => handleSyncToCloud()}
+                  onClick={() => {
+                    if (!googleAccessToken && !isSheetLoadedRef.current) {
+                      handleLoadFromGoogleSheet();
+                    } else {
+                      handleSyncToCloud();
+                    }
+                  }}
                   disabled={isSyncing}
                   title={googleAccessToken && spreadsheetId ? `내 구글 시트와 동기화${lastSyncedAt ? ` (마지막 저장: ${lastSyncedAt})` : ''}` : '구글 시트 다시 연결 및 저장'}
                   className={cn(
