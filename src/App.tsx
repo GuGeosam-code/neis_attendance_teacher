@@ -6172,6 +6172,20 @@ export default function App() {
         neisOfficeCode={neisOfficeCode}
         onSave={handleSaveClassInfo}
       />
+      <footer className="print:hidden w-full border-t border-slate-200/70 bg-white/60 py-3 px-4 mt-4 text-center text-[11px] text-slate-500">
+        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
+          <span>학급출첵 — 교사용 학급 출결 관리 및 나이스(NEIS) 연동 도구 (출결 데이터는 교사 개인 Google 스프레드시트에만 저장됩니다)</span>
+          <span className="text-slate-300">|</span>
+          <a
+            href="./privacy.html"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-indigo-600 hover:underline font-semibold"
+          >
+            개인정보 처리방침 (Privacy Policy)
+          </a>
+        </div>
+      </footer>
       <Toaster richColors closeButton position="bottom-right" />
     </div>
   );

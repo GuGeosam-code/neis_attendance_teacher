@@ -4,9 +4,11 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="google-site-verification" content="joqnxO4v0NbAhwdxNgzkhpkgRH2saH8iXbz56k2bacQ" />
-    <meta name="robots" content="noindex, nofollow, noarchive, nosnippet" />
-    <meta name="googlebot" content="noindex, nofollow" />
-    <title>학급출첵</title>
+    <meta
+      name="description"
+      content="학급출첵 (Class Attendance Tracker) — 교사용 학급 출결 관리 및 나이스(NEIS) 연동 교육용 웹 애플리케이션. 교사 개인의 Google 스프레드시트(drive.file)에만 출결 기록을 안전하게 저장합니다."
+    />
+    <title>학급출첵 — 교사용 학급 출결 관리</title>
     <link rel="icon" type="image/svg+xml" href="./icon.svg" />
     <meta name="theme-color" content="#4f46e5" />
     <link rel="manifest" href="./manifest.webmanifest" />
@@ -26,8 +28,23 @@
     </script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <main style="max-width:720px;margin:40px auto;padding:24px;font-family:-apple-system,BlinkMacSystemFont,'Noto Sans KR',sans-serif;line-height:1.7;color:#1e293b;">
+        <h1>학급출첵 (Class Attendance Tracker for Teachers)</h1>
+        <p>
+          <strong>학급출첵</strong>은 대한민국 초·중·고 교사를 위한 교육용 학급 출결 관리 및 나이스(NEIS) 출결 입력 보조 웹 애플리케이션입니다.
+          교사가 입력한 학생 출결 기록은 중앙 서버가 아닌 <strong>교사 본인의 Google 드라이브 내 Google 스프레드시트</strong>에만 안전하게 저장됩니다.
+        </p>
+        <p>
+          <strong>Purpose &amp; Google API Usage:</strong> Class Attendance Tracker is a classroom attendance management tool for school teachers.
+          It uses Google Sign-In and the narrow <code>drive.file</code> scope solely to create and synchronize the teacher's own attendance spreadsheet in Google Sheets.
+          This application does not generate, host, or process images or AI media content.
+        </p>
+        <p>
+          <a href="./privacy.html">개인정보 처리방침 (Privacy Policy)</a>
+        </p>
+      </main>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-
