@@ -41,24 +41,66 @@ if (typeof window.__neisAttendanceInitialized === 'undefined') {
     return null;
   }
 
-  // 화면 우측 상단 진행상태 토스트 배너 표시
-  function showNeisToast(msg, bg = '#0f172a') {
+  let stopRequested = false;
+
+  function requestStopSync() {
+    stopRequested = true;
+    try {
+      chrome.storage.local.set({ pendingAutoSync: false });
+    } catch (_) {}
+    showNeisToast('⏹ 사용자 요청으로 자동입력을 중지하고 있습니다...', '#dc2626', false);
+  }
+
+  // ESC 키로 언제든 자동입력 즉시 중지 (사용자가 직접 누른 이벤트만 처리)
+  window.addEventListener('keydown', (e) => {
+    if (e.isTrusted && e.key === 'Escape') {
+      const toast = document.getElementById('__neis_autosync_toast');
+      if (toast && toast.style.opacity !== '0') {
+        requestStopSync();
+      }
+    }
+  });
+
+  // 화면 우측 상단 진행상태 토스트 배너 표시 (진행 중 [⏹ 중지] 버튼 포함)
+  function showNeisToast(msg, bg = '#0f172a', showStopBtn = true) {
     let el = document.getElementById('__neis_autosync_toast');
     if (!el) {
       el = document.createElement('div');
       el.id = '__neis_autosync_toast';
-      el.style.cssText = 'position:fixed;top:16px;right:16px;z-index:2147483647;padding:12px 18px;border-radius:12px;color:#fff;font-family:-apple-system,BlinkMacSystemFont,"Pretendard",sans-serif;font-size:13px;font-weight:700;box-shadow:0 10px 25px rgba(0,0,0,0.25);transition:all 0.2s ease;pointer-events:none;white-space:pre-line;line-height:1.5;';
+      el.style.cssText = 'position:fixed;top:16px;right:16px;z-index:2147483647;padding:12px 16px;border-radius:12px;color:#fff;font-family:-apple-system,BlinkMacSystemFont,"Pretendard",sans-serif;font-size:13px;font-weight:700;box-shadow:0 10px 25px rgba(0,0,0,0.25);transition:all 0.2s ease;display:flex;align-items:center;gap:10px;line-height:1.5;max-width:460px;';
       document.body.appendChild(el);
     }
     el.style.background = bg;
     el.style.opacity = '1';
-    el.textContent = msg;
+    el.style.pointerEvents = showStopBtn ? 'auto' : 'none';
+    el.innerHTML = '';
+
+    const textSpan = document.createElement('span');
+    textSpan.style.cssText = 'white-space:pre-line;flex:1;';
+    textSpan.textContent = msg;
+    el.appendChild(textSpan);
+
+    if (showStopBtn) {
+      const stopBtn = document.createElement('button');
+      stopBtn.type = 'button';
+      stopBtn.textContent = '⏹ 중지';
+      stopBtn.title = '자동입력 즉시 중지 (ESC)';
+      stopBtn.style.cssText = 'background:#ef4444;color:#fff;border:1px solid rgba(255,255,255,0.35);border-radius:8px;padding:5px 10px;font-size:12px;font-weight:800;cursor:pointer;white-space:nowrap;flex-shrink:0;';
+      stopBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        requestStopSync();
+      });
+      el.appendChild(stopBtn);
+    }
   }
 
   function hideNeisToast(delayMs = 5000) {
     setTimeout(() => {
       const el = document.getElementById('__neis_autosync_toast');
-      if (el) el.style.opacity = '0';
+      if (el) {
+        el.style.opacity = '0';
+        el.style.pointerEvents = 'none';
+      }
     }, delayMs);
   }
 
@@ -464,17 +506,40 @@ if (typeof window.__neisAttendanceInitialized === 'undefined') {
     await sleep(250);
   }
 
-  // 학생 행 찾기 (가상 스크롤 대응)
+  // 학생 행 찾기 (이름 기준 우선 탐색, 동명이인일 때만 번호로 구분 + 가상 스크롤 대응)
   async function findRow(name, num) {
+    const cleanName = String(name || '').trim();
     const findInDOM = () => {
-      const cells = Array.from(document.querySelectorAll('.cl-grid-cell[aria-label*="성명"]'))
-        .filter(c => (c.textContent || '').trim() === name);
-      for (const c of cells) {
-        const r = c.closest('[data-rowindex]');
-        const numText = (r?.querySelector('[data-cellindex="0"]')?.textContent || '').trim();
-        if (!num || parseInt(numText, 10) === num) return r;
+      let cells = Array.from(document.querySelectorAll('.cl-grid-cell[aria-label*="성명"]'))
+        .filter(c => (c.textContent || '').trim() === cleanName);
+
+      if (cells.length === 0) {
+        cells = Array.from(document.querySelectorAll('[data-rowindex] .cl-grid-cell'))
+          .filter(c => (c.textContent || '').trim() === cleanName);
       }
-      return null;
+
+      if (cells.length === 0) return null;
+
+      const rows = cells
+        .map(c => c.closest('[data-rowindex]'))
+        .filter(Boolean);
+      if (rows.length === 0) return null;
+
+      // 동명이인일 때 번호까지 일치하는 행 우선 반환
+      if (num) {
+        const exactMatch = rows.find(r => {
+          const numCell =
+            r.querySelector('.cl-grid-cell[aria-label*="번호"]') ||
+            r.querySelector('[data-cellindex="0"]') ||
+            r.querySelector('[data-cellindex="1"]');
+          const numText = (numCell?.textContent || '').trim();
+          return parseInt(numText, 10) === Number(num);
+        });
+        if (exactMatch) return exactMatch;
+      }
+
+      // 번호가 달라도(전출입·열 인덱스 차이 등) 이름이 일치하면 바로 반환
+      return rows[0];
     };
 
     let row = findInDOM();
@@ -488,7 +553,7 @@ if (typeof window.__neisAttendanceInitialized === 'undefined') {
         }
       }
     }
-    if (!row) throw new Error(num + '번 ' + name + ' 학생 탐색 실패');
+    if (!row) throw new Error(cleanName + ' 학생 탐색 실패');
     row.scrollIntoView({ block: 'nearest' });
     return row;
   }
@@ -1303,9 +1368,16 @@ if (typeof window.__neisAttendanceInitialized === 'undefined') {
       let successDays = 0;
       const failedDates = []; // { date, korDate, reason }
 
-      console.log('%c[나이스 출결 일괄 자동입력 시작 v3.6.4] (총 ' + totalDays + '일 / ' + records.length + '건)', 'color:#007acc;font-weight:bold;font-size:14px;');
+      stopRequested = false;
+      console.log('%c[나이스 출결 일괄 자동입력 시작 v3.6.6] (총 ' + totalDays + '일 / ' + records.length + '건)', 'color:#007acc;font-weight:bold;font-size:14px;');
 
       for (let dayIdx = 0; dayIdx < totalDays; dayIdx++) {
+        if (stopRequested) {
+          console.warn('⏹ 사용자 중지 요청으로 자동입력을 중단했습니다.');
+          showNeisToast('⏹ 자동입력이 중지되었습니다.', '#dc2626', false);
+          hideNeisToast(4000);
+          break;
+        }
         const targetDate = sortedDates[dayIdx];
         const dayRecords = dateBuckets.get(targetDate) || [];
         const korDate = formatKoreanDate(targetDate);
@@ -1466,6 +1538,7 @@ if (typeof window.__neisAttendanceInitialized === 'undefined') {
             await selectType(typeKey);
 
             for (const { st, row: preRow } of pendingStudents) {
+              if (stopRequested) break;
               doneInDay++;
               showNeisToast('⚡ ' + dayProgressPrefix + '입력 중 (' + doneInDay + '/' + dayRecords.length + '): ' + st.number + '번 ' + st.name + ' (' + typeKey + ')', '#4f46e5');
               const who = st.number + '번 ' + st.name;
@@ -1506,8 +1579,17 @@ if (typeof window.__neisAttendanceInitialized === 'undefined') {
                 console.error('   ❌ [' + who + '] 실패: ' + err.message);
                 studentIssues.push(who + ' (' + typeKey + '): ' + err.message);
               }
+              if (stopRequested) break;
               await sleep(STUDENT_INTERVAL_MS);
             }
+            if (stopRequested) break;
+          }
+
+          if (stopRequested) {
+            console.warn('⏹ 사용자 중지 요청으로 자동입력을 중단했습니다.');
+            showNeisToast('⏹ 자동입력이 중지되었습니다.', '#dc2626', false);
+            hideNeisToast(4000);
+            break;
           }
 
           // 해당 날짜 저장 및 "출결마감구분만 존재하거나" 알림창 감지
