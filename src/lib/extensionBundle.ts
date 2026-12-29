@@ -77,7 +77,7 @@ export const EXTENSION_MANIFEST_JSON = `{
   ],
   "action": {
     "default_popup": "popup.html",
-    "default_title": "학급출첵 - 나이스 연동 도우미 (v3.5.0)"
+    "default_title": "학급출첵 - 나이스 연동 도우미 (v3.6.6)"
   }
 }`;
 
@@ -88,7 +88,14 @@ export const EXTENSION_CONTENT_CUSTOM_APP_JS = `// =============================
 
 if (!window.__neisCustomAppBridgeLoaded) {
   window.__neisCustomAppBridgeLoaded = true;
-  console.log('%c[NEIS AutoSync Extension] ✅ 학급출첵 웹앱 연동 브릿지 가동 (v3.6.4)', 'color:#10b981;font-weight:bold;');
+  const EXT_VERSION = (() => {
+    try {
+      return chrome.runtime.getManifest()?.version || '3.6.6';
+    } catch (_) {
+      return '3.6.6';
+    }
+  })();
+  console.log('%c[NEIS AutoSync Extension] ✅ 학급출첵 웹앱 연동 브릿지 가동 (v' + EXT_VERSION + ')', 'color:#10b981;font-weight:bold;');
 
   try {
     chrome.storage.local.set({ lastWebAppUrl: window.location.href });
@@ -98,7 +105,7 @@ if (!window.__neisCustomAppBridgeLoaded) {
     window.postMessage({
       source: 'NEIS_EXTENSION',
       type: 'PONG_NEIS_EXTENSION',
-      version: '3.5.1',
+      version: EXT_VERSION,
       status: 'active'
     }, '*');
   };
@@ -144,7 +151,7 @@ if (!window.__neisCustomAppBridgeLoaded) {
           window.postMessage({
             source: 'NEIS_EXTENSION',
             type: 'SYNC_NEIS_ACK',
-            version: '3.5.1',
+            version: EXT_VERSION,
             count: records.length
           }, '*');
 
@@ -1943,7 +1950,7 @@ export const EXTENSION_POPUP_HTML = `<!DOCTYPE html>
 <body>
   <div class="header">
     <h1>⚡ 학급출첵 나이스 도우미</h1>
-    <span class="badge">v3.5.1</span>
+    <span class="badge" id="extVersion">v3.6.6</span>
   </div>
   <div id="resultBox"></div>
   <div class="card">
@@ -1967,6 +1974,10 @@ export const EXTENSION_POPUP_JS = `const payloadCountEl = document.getElementByI
 const directSyncBtn = document.getElementById('directSyncBtn');
 const openAppBtn = document.getElementById('openAppBtn');
 const resultBox = document.getElementById('resultBox');
+const extVersionEl = document.getElementById('extVersion');
+if (extVersionEl && chrome.runtime?.getManifest) {
+  extVersionEl.textContent = 'v' + chrome.runtime.getManifest().version;
+}
 
 let cachedPayload = null;
 

@@ -2,6 +2,10 @@ const payloadCountEl = document.getElementById('payloadCount');
 const directSyncBtn = document.getElementById('directSyncBtn');
 const openAppBtn = document.getElementById('openAppBtn');
 const resultBox = document.getElementById('resultBox');
+const extVersionEl = document.getElementById('extVersion');
+if (extVersionEl && chrome.runtime?.getManifest) {
+  extVersionEl.textContent = 'v' + chrome.runtime.getManifest().version;
+}
 
 let cachedPayload = null;
 

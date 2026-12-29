@@ -5,7 +5,14 @@
 
 if (!window.__neisCustomAppBridgeLoaded) {
   window.__neisCustomAppBridgeLoaded = true;
-  console.log('%c[NEIS AutoSync Extension] ✅ 학급출첵 웹앱 연동 브릿지 가동 (v3.6.4)', 'color:#10b981;font-weight:bold;');
+  const EXT_VERSION = (() => {
+    try {
+      return chrome.runtime.getManifest()?.version || '3.6.6';
+    } catch (_) {
+      return '3.6.6';
+    }
+  })();
+  console.log('%c[NEIS AutoSync Extension] ✅ 학급출첵 웹앱 연동 브릿지 가동 (v' + EXT_VERSION + ')', 'color:#10b981;font-weight:bold;');
 
   try {
     chrome.storage.local.set({ lastWebAppUrl: window.location.href });
@@ -15,7 +22,7 @@ if (!window.__neisCustomAppBridgeLoaded) {
     window.postMessage({
       source: 'NEIS_EXTENSION',
       type: 'PONG_NEIS_EXTENSION',
-      version: '3.5.1',
+      version: EXT_VERSION,
       status: 'active'
     }, '*');
   };
@@ -61,7 +68,7 @@ if (!window.__neisCustomAppBridgeLoaded) {
           window.postMessage({
             source: 'NEIS_EXTENSION',
             type: 'SYNC_NEIS_ACK',
-            version: '3.5.1',
+            version: EXT_VERSION,
             count: records.length
           }, '*');
 

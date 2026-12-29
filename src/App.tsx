@@ -386,7 +386,7 @@ export default function App() {
   const [newHolidayName, setNewHolidayName] = useState('');
   const [neisModalTab, setNeisModalTab] = useState<'sync' | 'extension'>('sync');
   const [extensionStatus, setExtensionStatus] = useState<'connected' | 'disconnected' | 'checking'>('checking');
-  const [extensionVersion, setExtensionVersion] = useState<string>('3.5.0');
+  const [extensionVersion, setExtensionVersion] = useState<string>('3.6.6');
   const [selectedExtensionFileIndex, setSelectedExtensionFileIndex] = useState<number>(0);
   const [copiedExtensionCode, setCopiedExtensionCode] = useState(false);
   const [copiedConsoleScript, setCopiedConsoleScript] = useState(false);
