@@ -12,7 +12,7 @@ export interface ExtensionFile {
 export const EXTENSION_MANIFEST_JSON = `{
   "manifest_version": 3,
   "name": "학급출첵 - 나이스(NEIS) 출결 자동입력 확장프로그램",
-  "version": "3.6.4",
+  "version": "3.6.5",
   "description": "학급출첵 웹앱의 한 달 치 출결 기록을 나이스(NEIS) 4세대 일일출결 화면으로 날짜별 자동 이동하며 일괄 입력하는 확장프로그램입니다.",
   "permissions": [
     "storage",
@@ -29,6 +29,8 @@ export const EXTENSION_MANIFEST_JSON = `{
   "content_scripts": [
     {
       "matches": [
+        "*://*.github.io/*",
+        "*://*.pages.dev/*",
         "*://*.run.app/*",
         "*://aistudio.google.com/*",
         "*://*.usercontent.goog/*",
@@ -125,6 +127,7 @@ if (!window.__neisCustomAppBridgeLoaded) {
         mode: data.mode || 'monthly',
         grade: data.grade,
         classNum: data.classNum,
+        neisUrl: data.neisUrl,
         records: records
       };
 
@@ -1934,7 +1937,7 @@ if (openNeisBtn) {
 
 openAppBtn.addEventListener('click', () => {
   chrome.storage.local.get(['lastWebAppUrl'], (res) => {
-    const targetUrl = res.lastWebAppUrl || 'https://school-check-9497.web.app';
+    const targetUrl = res.lastWebAppUrl || 'https://gugeosam-code.github.io/neis_attendance_teacher/';
     chrome.tabs.create({ url: targetUrl });
   });
 });

@@ -44,6 +44,7 @@ if (!window.__neisCustomAppBridgeLoaded) {
         mode: data.mode || 'monthly',
         grade: data.grade,
         classNum: data.classNum,
+        neisUrl: data.neisUrl,
         records: records
       };
 

@@ -54,7 +54,7 @@ if (openNeisBtn) {
 
 openAppBtn.addEventListener('click', () => {
   chrome.storage.local.get(['lastWebAppUrl'], (res) => {
-    const targetUrl = res.lastWebAppUrl || 'https://school-check-9497.web.app';
+    const targetUrl = res.lastWebAppUrl || 'https://gugeosam-code.github.io/neis_attendance_teacher/';
     chrome.tabs.create({ url: targetUrl });
   });
 });
