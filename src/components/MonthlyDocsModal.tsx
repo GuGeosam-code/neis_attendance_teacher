@@ -34,6 +34,7 @@ export interface DocGroupItem {
   studentId: number;
   studentName: string;
   isFieldTrip: boolean;
+  fieldTripPart?: 'application' | 'report';
   status: AttendanceStatus;
   typeLabel: string;
   period: string;
@@ -62,7 +63,7 @@ function formatDayRange(monthNum: number, startDay: number, endDay: number, dayC
 
 function getDocDescription(g: DocGroupItem): string {
   if (g.isFieldTrip) {
-    return '체험학습 신청서·보고서 사본';
+    return g.fieldTripPart === 'report' ? '체험학습 보고서' : '체험학습 신청서';
   }
   if (g.status === 'disease_absence') {
     return g.needsMedicalCert
@@ -169,12 +170,12 @@ export function MonthlyDocsModal({
       const student = studentMap.get(id) || { id, name: `${id}번` };
       const items = rawByStudent.get(id)!.sort((a, b) => a.date.localeCompare(b.date));
 
-      const groups: DocGroupItem[] = [];
+      const mergedGroups: DocGroupItem[] = [];
       for (const it of items) {
         const groupKind = it.isFieldTrip
           ? 'fieldtrip'
           : `${it.status}|${it.period}|${it.reason}`;
-        const prev = groups[groups.length - 1];
+        const prev = mergedGroups[mergedGroups.length - 1];
         const prevKind = prev
           ? prev.isFieldTrip
             ? 'fieldtrip'
@@ -187,7 +188,7 @@ export function MonthlyDocsModal({
           prev.needsMedicalCert = prev.status === 'disease_absence' && prev.days.length >= 3;
           prev.docKey = `${monthPrefix}|${id}|${groupKind}|${prev.startDay}-${prev.endDay}`;
         } else {
-          groups.push({
+          mergedGroups.push({
             docKey: `${monthPrefix}|${id}|${groupKind}|${it.day}-${it.day}`,
             studentId: id,
             studentName: student.name,
@@ -204,8 +205,27 @@ export function MonthlyDocsModal({
         }
       }
 
-      const fieldTripGroups = groups.filter((g) => g.isFieldTrip);
+      const fieldTripGroups = mergedGroups.filter((g) => g.isFieldTrip);
       const fieldTripTotalDays = fieldTripGroups.reduce((acc, g) => acc + g.days.length, 0);
+
+      // 체험학습은 신청서와 보고서를 별도 항목으로 분리해 각각 미제출 관리 가능하도록 구성
+      const groups: DocGroupItem[] = [];
+      for (const g of mergedGroups) {
+        if (g.isFieldTrip) {
+          groups.push({
+            ...g,
+            fieldTripPart: 'application',
+            docKey: `${monthPrefix}|${id}|fieldtrip_app|${g.startDay}-${g.endDay}`,
+          });
+          groups.push({
+            ...g,
+            fieldTripPart: 'report',
+            docKey: `${monthPrefix}|${id}|fieldtrip_report|${g.startDay}-${g.endDay}`,
+          });
+        } else {
+          groups.push(g);
+        }
+      }
 
       result.push({
         student,
