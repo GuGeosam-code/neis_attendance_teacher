@@ -341,6 +341,7 @@ export interface SheetSyncPayload {
   memoQuickPresets: string[];
   holidaySettings: HolidaySettings;
   neisOfficeCode: string;
+  missingDocKeys?: string[];
 }
 
 export interface LoadedSheetData {
@@ -353,6 +354,7 @@ export interface LoadedSheetData {
   memoQuickPresets: string[] | null;
   holidaySettings: HolidaySettings | null;
   neisOfficeCode: string | null;
+  missingDocKeys: string[] | null;
 }
 
 const STATUS_LABEL_MAP = new Map<string, string>(
@@ -419,6 +421,7 @@ export async function saveAllToGoogleSheet(
     ['memoQuickPresets', JSON.stringify(payload.memoQuickPresets)],
     ['holidaySettings', JSON.stringify(payload.holidaySettings)],
     ['neisOfficeCode', payload.neisOfficeCode || ''],
+    ['missingDocKeys', JSON.stringify(payload.missingDocKeys || [])],
     ['updatedAt', new Date().toISOString()],
   ];
 
@@ -546,6 +549,7 @@ export async function loadAllFromGoogleSheet(
   let memoQuickPresets: string[] | null = null;
   let holidaySettings: HolidaySettings | null = null;
   let neisOfficeCode: string | null = null;
+  let missingDocKeys: string[] | null = null;
 
   for (const row of settingValues) {
     const k = (row[0] || '').trim();
@@ -578,6 +582,11 @@ export async function loadAllFromGoogleSheet(
         }
       } else if (k === 'neisOfficeCode') {
         neisOfficeCode = v;
+      } else if (k === 'missingDocKeys') {
+        const parsed = JSON.parse(v);
+        if (Array.isArray(parsed)) {
+          missingDocKeys = parsed.filter((item) => typeof item === 'string' && item.trim());
+        }
       }
     } catch {
       // ignore malformed setting
@@ -594,5 +603,6 @@ export async function loadAllFromGoogleSheet(
     memoQuickPresets,
     holidaySettings,
     neisOfficeCode,
+    missingDocKeys,
   };
 }

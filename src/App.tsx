@@ -62,6 +62,7 @@ import {
   Minus,
   StickyNote,
   FileSpreadsheet,
+  FileCheck2,
   Sparkles,
   Search,
   Lock,
@@ -117,6 +118,7 @@ import {
   signInWithGoogleGis,
   signOutGoogleGis,
 } from './lib/googleAuth';
+import { MonthlyDocsModal } from './components/MonthlyDocsModal';
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -305,6 +307,25 @@ export default function App() {
   const [isClassInfoModalOpen, setIsClassInfoModalOpen] = useState(false);
   const [isNeisModalOpen, setIsNeisModalOpen] = useState(false);
   const [isFieldTripModalOpen, setIsFieldTripModalOpen] = useState(false);
+  const [isMonthlyDocsModalOpen, setIsMonthlyDocsModalOpen] = useState(false);
+  const [missingDocKeys, setMissingDocKeys] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('attendance_missing_docs_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed.filter((s: any) => typeof s === 'string' && s.trim());
+      }
+    } catch (_) {}
+    return [];
+  });
+  const handleToggleMissingDoc = (docKey: string) => {
+    setMissingDocKeys((prev) =>
+      prev.includes(docKey) ? prev.filter((k) => k !== docKey) : [...prev, docKey]
+    );
+  };
+  const handleClearMonthMissingDocs = (monthPrefix: string) => {
+    setMissingDocKeys((prev) => prev.filter((k) => !k.startsWith(`${monthPrefix}|`)));
+  };
   const [fieldTripLimit, setFieldTripLimit] = useState<number>(() => {
     const saved = localStorage.getItem('attendance_field_trip_limit');
     const parsed = saved ? parseInt(saved, 10) : 20;
@@ -584,6 +605,7 @@ export default function App() {
     if (loaded.memoQuickPresets) setMemoQuickPresets(loaded.memoQuickPresets);
     if (loaded.holidaySettings) setHolidaySettings(loaded.holidaySettings);
     if (loaded.neisOfficeCode !== null) setNeisOfficeCode(loaded.neisOfficeCode);
+    if (loaded.missingDocKeys !== null) setMissingDocKeys(loaded.missingDocKeys);
     setTimeout(() => {
       isApplyingRemoteSyncRef.current = false;
     }, 50);
@@ -613,6 +635,7 @@ export default function App() {
           memoQuickPresets,
           holidaySettings,
           neisOfficeCode,
+          missingDocKeys,
         });
         lastKnownModifiedTimeRef.current = await getSpreadsheetModifiedTime(token, sheetInfo.spreadsheetId).catch(() => null);
         isSheetLoadedRef.current = true;
@@ -643,6 +666,7 @@ export default function App() {
             memoQuickPresets,
             holidaySettings,
             neisOfficeCode,
+            missingDocKeys,
           });
           lastKnownModifiedTimeRef.current = await getSpreadsheetModifiedTime(token, sheetInfo.spreadsheetId).catch(() => null);
           setLastSyncedAt(format(new Date(), 'HH:mm:ss'));
@@ -732,6 +756,7 @@ export default function App() {
         memoQuickPresets,
         holidaySettings,
         neisOfficeCode,
+        missingDocKeys,
       };
       try {
         setIsSyncing(true);
@@ -770,7 +795,7 @@ export default function App() {
     return () => {
       if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
     };
-  }, [records, students, studentMemos, classInfo, fieldTripLimit, memoQuickPresets, holidaySettings, neisOfficeCode, user, googleAccessToken, spreadsheetId]);
+  }, [records, students, studentMemos, classInfo, fieldTripLimit, memoQuickPresets, holidaySettings, neisOfficeCode, missingDocKeys, user, googleAccessToken, spreadsheetId]);
 
   // 탭 복귀 시 + 1분 주기 다른 기기 변경사항 자동 감지 및 불러오기
   useEffect(() => {
@@ -961,6 +986,7 @@ export default function App() {
         memoQuickPresets,
         holidaySettings,
         neisOfficeCode,
+        missingDocKeys,
       });
 
       isSheetLoadedRef.current = true;
@@ -1142,6 +1168,12 @@ export default function App() {
       localStorage.setItem('attendance_neis_office_v1', neisOfficeCode);
     } catch (_) {}
   }, [neisOfficeCode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('attendance_missing_docs_v1', JSON.stringify(missingDocKeys));
+    } catch (_) {}
+  }, [missingDocKeys]);
 
   // Persist students to localStorage whenever it changes (encrypted)
   useEffect(() => {
@@ -2407,6 +2439,23 @@ export default function App() {
                   {fieldTripSummary.warningCount}
                 </span>
               )}
+            </button>
+            <button
+              onClick={() => setIsMonthlyDocsModalOpen(true)}
+              className="flex-shrink-0 flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 sm:py-2 bg-violet-50 border border-violet-200 text-violet-700 rounded-full text-[10px] sm:text-sm font-black hover:bg-violet-100 transition-all shadow-sm cursor-pointer"
+              title="월출결 서류(출결신고서·체험학습 사본/원본) 정리 및 미제출 체크"
+            >
+              <FileCheck2 size={14} className="text-violet-600 sm:w-4 sm:h-4" />
+              <span>월출결 서류</span>
+              {(() => {
+                const curMonthPrefix = `${format(currentDate, 'yyyy-MM')}|`;
+                const curMissing = missingDocKeys.filter((k) => k.startsWith(curMonthPrefix)).length;
+                return curMissing > 0 ? (
+                  <span className="px-1.5 py-0.5 rounded-full text-[9px] font-black leading-none bg-rose-500 text-white">
+                    {curMissing}
+                  </span>
+                ) : null;
+              })()}
             </button>
             <button 
               onClick={handleSave}
@@ -6171,6 +6220,17 @@ export default function App() {
         classInfo={classInfo}
         neisOfficeCode={neisOfficeCode}
         onSave={handleSaveClassInfo}
+      />
+      <MonthlyDocsModal
+        isOpen={isMonthlyDocsModalOpen}
+        onClose={() => setIsMonthlyDocsModalOpen(false)}
+        initialDate={currentDate}
+        records={records}
+        students={students}
+        classInfo={classInfo}
+        missingDocKeys={missingDocKeys}
+        onToggleMissingDoc={handleToggleMissingDoc}
+        onClearMonthMissingDocs={handleClearMonthMissingDocs}
       />
       <footer className="print:hidden w-full border-t border-slate-200/70 bg-white/60 py-3 px-4 mt-4 text-center text-[11px] text-slate-500">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
