@@ -92,7 +92,7 @@ export function MonthlyDocsModal({
   const [activeTab, setActiveTab] = useState<'personal' | 'fieldtrip'>('personal');
   const [filterMode, setFilterMode] = useState<'all' | 'missing' | 'non_fieldtrip'>('all');
   const [dayFilterInput, setDayFilterInput] = useState<string>('');
-  const [copiedMode, setCopiedMode] = useState<'none' | 'missing' | 'obsidian'>('none');
+  const [copiedMissing, setCopiedMissing] = useState<boolean>(false);
 
   React.useEffect(() => {
     if (isOpen) {
@@ -276,63 +276,9 @@ export function MonthlyDocsModal({
     lines.push('');
     lines.push('위 출결 서류를 확인하여 제출 부탁드립니다.');
     await navigator.clipboard.writeText(lines.join('\n'));
-    setCopiedMode('missing');
+    setCopiedMissing(true);
     toast.success(`미제출 서류 ${count}건 안내 문구가 복사되었습니다.`);
-    setTimeout(() => setCopiedMode('none'), 2000);
-  };
-
-  const handleCopyObsidian = async () => {
-    const lines: string[] = [
-      '---',
-      `title: ${yearNum}년 ${monthNum}월 월출결 서류 제출 정리 (${classInfo.grade}학년 ${classInfo.classNumber}반)`,
-      `date: ${format(new Date(), 'yyyy-MM-dd')}`,
-      'tags:',
-      '  - 학급업무',
-      '  - 월출결',
-      `  - ${classInfo.grade}학년${classInfo.classNumber}반`,
-      '---',
-      '',
-      `# ${yearNum}년 ${monthNum}월 월출결 서류 제출 정리 (${classInfo.grade}학년 ${classInfo.classNumber}반)`,
-      '',
-      '> [!info] 제출 순서',
-      '> 1. 월출결 서명',
-      '> 2. 공문',
-      '> 3. 학생 개인별 출결서류 (이름별 · 날짜별 정리 — 출결신고서, 진료확인서, 체험학습 신청서·보고서 사본)',
-      '> 4. 체험학습 원본 (신청서 원본, 보고서 원본, 사진 및 증빙자료)',
-      '',
-      '## ✅ 1~2. 공통 서류',
-      '- [ ] 1. 월출결 서명',
-      '- [ ] 2. 공문',
-      '',
-      '## 📁 3. 학생 개인별 출결서류 (이름별 · 날짜별)',
-    ];
-
-    for (const s of studentDocsList) {
-      lines.push('');
-      lines.push(`### ${s.student.id}번 ${s.student.name}`);
-      for (const g of s.groups) {
-        const isMissing = missingSet.has(g.docKey);
-        const checkbox = isMissing ? '- [ ]' : '- [x]';
-        const dStr = formatDayRange(monthNum, g.startDay, g.endDay, g.days.length);
-        const badge = isMissing ? ' 🔴 **미제출**' : '';
-        const med = g.needsMedicalCert ? ' ⚠️(3일↑ 진료확인서/진단서)' : '';
-        lines.push(`${checkbox} ${dStr} ${getDocDescription(g)}${med}${badge}`);
-      }
-    }
-
-    lines.push('');
-    lines.push('## 🎒 4. 체험학습 원본 묶음');
-    for (const s of fieldTripOnlyStudents) {
-      const ranges = s.fieldTripGroups
-        .map((g) => (g.startDay === g.endDay ? `${monthNum}/${g.startDay}` : `${monthNum}/${g.startDay}~${g.endDay}`))
-        .join(', ');
-      lines.push(`- [ ] **${s.student.id}번 ${s.student.name}** (총 ${s.fieldTripTotalDays}일): ${ranges}`);
-    }
-
-    await navigator.clipboard.writeText(lines.join('\n'));
-    setCopiedMode('obsidian');
-    toast.success('옵시디언(Markdown) 체크리스트가 복사되었습니다.');
-    setTimeout(() => setCopiedMode('none'), 2000);
+    setTimeout(() => setCopiedMissing(false), 2000);
   };
 
   const handlePrintChecklist = () => {
@@ -671,15 +617,8 @@ export function MonthlyDocsModal({
               onClick={handleCopyMissingNotice}
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black transition-all cursor-pointer shadow-xs"
             >
-              {copiedMode === 'missing' ? <Check size={14} /> : <Copy size={14} />}
+              {copiedMissing ? <Check size={14} /> : <Copy size={14} />}
               <span>미제출 안내 복사 ({stats.missingCount})</span>
-            </button>
-            <button
-              onClick={handleCopyObsidian}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-black transition-all cursor-pointer"
-            >
-              {copiedMode === 'obsidian' ? <Check size={14} /> : <Copy size={14} />}
-              <span>옵시디언(MD) 복사</span>
             </button>
             <button
               onClick={handlePrintChecklist}
