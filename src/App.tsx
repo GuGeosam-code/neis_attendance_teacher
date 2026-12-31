@@ -2422,6 +2422,15 @@ export default function App() {
               className="hidden"
             />
 
+            <button 
+              onClick={handleSave}
+              disabled={isSyncing}
+              className="flex-shrink-0 flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 bg-indigo-600 text-white rounded-full text-[10px] sm:text-sm font-black hover:bg-indigo-700 transition-all shadow-md shadow-indigo-100 cursor-pointer disabled:opacity-60"
+              title="내 구글 드라이브의 개인 구글 시트에 저장"
+            >
+              <FileSpreadsheet size={14} className="sm:w-4 sm:h-4" />
+              <span>구글 시트 저장</span>
+            </button>
             <button
               onClick={() => setIsFieldTripModalOpen(true)}
               className="flex-shrink-0 flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 sm:py-2 bg-teal-50 border border-teal-200 text-teal-700 rounded-full text-[10px] sm:text-sm font-black hover:bg-teal-100 transition-all shadow-sm cursor-pointer"
@@ -2457,15 +2466,6 @@ export default function App() {
                 ) : null;
               })()}
             </button>
-            <button 
-              onClick={handleSave}
-              disabled={isSyncing}
-              className="flex-shrink-0 flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 bg-indigo-600 text-white rounded-full text-[10px] sm:text-sm font-black hover:bg-indigo-700 transition-all shadow-md shadow-indigo-100 cursor-pointer disabled:opacity-60"
-              title="내 구글 드라이브의 개인 구글 시트에 저장"
-            >
-              <FileSpreadsheet size={14} className="sm:w-4 sm:h-4" />
-              <span>구글 시트 저장</span>
-            </button>
             {!isMobile && (
               <button 
                 onClick={() => {
@@ -2478,13 +2478,6 @@ export default function App() {
                 <span>나이스 한달입력</span>
               </button>
             )}
-            <button 
-              onClick={handlePrint}
-              className="flex-shrink-0 flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 bg-slate-800 text-white rounded-full text-[10px] sm:text-sm font-bold hover:bg-slate-900 transition-all shadow-md shadow-slate-200 cursor-pointer"
-            >
-              <Printer size={14} className="sm:w-4 sm:h-4" />
-              <span className="hidden sm:inline">출력</span>
-            </button>
             <button
               onClick={() => setIsManageMenuOpen(prev => !prev)}
               className={cn(
@@ -4732,6 +4725,16 @@ export default function App() {
             >
               <Calendar size={15} className="text-rose-500" />
               <span>휴일 · 학사일정 관리</span>
+            </button>
+            <button
+              onClick={() => {
+                setIsManageMenuOpen(false);
+                handlePrint();
+              }}
+              className="w-full px-4 py-2.5 text-left text-xs font-bold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 transition-colors cursor-pointer"
+            >
+              <Printer size={15} className="text-slate-600" />
+              <span>월간 출결표 출력</span>
             </button>
             <div className="my-1 border-t border-slate-100" />
             <button
